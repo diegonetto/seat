@@ -331,9 +331,8 @@ pub fn cmd_down(root: &Path, names: &[String]) -> Result<()> {
 
 /// Kill one of this seat's own panes in the `swarm` session (a seat
 /// with no pane is a no-op). The dispatcher's idle sleep stops a pane
-/// through here — the same command and target as `cmd_down`, which
-/// kills every pane the seat has, never a signal by pid, never a pane
-/// the board did not start. `only_if` names the pane id the
+/// through here: `kill-pane` on the pane id, never a signal by pid,
+/// never a pane the board did not start. `only_if` names the pane id the
 /// caller's decision was about: the search then skips dead-but-listed
 /// panes, so a dead listing never shields the live pane the decision
 /// named, and a live pane that is another pane — a replacement under
