@@ -296,6 +296,98 @@ fn session_verbs_drive_the_fake_multiplexer() {
     assert!(running_seats(&fake_tmux()).unwrap().is_empty());
 }
 
+/// `down` kills every pane the seat has, not the first one listed.
+/// `up` skips a dead listing (`running_seats` never names it), so a
+/// seat whose command once exited has that dead pane listed beside the
+/// live pane a later `up` started. A `down` that took the first pane
+/// listed would exit 0 with the agent still running.
+#[test]
+fn down_kills_a_live_pane_listed_after_a_dead_one() {
+    let root = temp_root("session-down-dead-first");
+    board::init(&root).unwrap();
+    let cwd = root.display().to_string();
+    let reg = |cmd: Vec<String>| {
+        verbs::cmd_register(
+            &root,
+            "opus",
+            "sb",
+            None,
+            Some(cwd.clone()),
+            cmd,
+            None,
+            None,
+        )
+        .unwrap();
+    };
+    let state = root.join("tmux.state");
+    let _env = lock_env(&[
+        ("SEAT_TMUX", fake_tmux().into()),
+        ("SEAT_FAKE_STATE", state.into_os_string()),
+    ]);
+    let opus_panes = || -> Vec<Pane> {
+        panes(&fake_tmux())
+            .unwrap()
+            .into_iter()
+            .filter(|p| p.seat == "opus")
+            .collect()
+    };
+
+    // The command dies at once: `up` fails and the dead pane stays
+    // listed.
+    reg(vec!["seat-die".into()]);
+    assert!(cmd_up(&root, &["opus".to_string()]).is_err());
+
+    // The real launch joins it under the same seat name, live.
+    reg(vec!["/bin/sleep".into(), "30".into()]);
+    cmd_up(&root, &["opus".to_string()]).unwrap();
+
+    // Two panes tagged for the seat, the dead one listed first.
+    let listed = opus_panes();
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert!(listed[0].dead && !listed[1].dead, "{listed:?}");
+
+    cmd_down(&root, &["opus".to_string()]).unwrap();
+
+    assert!(
+        !running_seats(&fake_tmux()).unwrap().contains("opus"),
+        "the live pane is down too"
+    );
+    assert!(opus_panes().is_empty(), "no pane tagged opus is listed");
+}
+
+/// A name twice on the command line is one target: each pane dies
+/// once, and a seat with no pane is still success.
+#[test]
+fn down_takes_a_name_twice_as_one_target() {
+    let root = temp_root("session-down-twice");
+    board::init(&root).unwrap();
+    let cwd = root.display().to_string();
+    verbs::cmd_register(
+        &root,
+        "opus",
+        "sb",
+        None,
+        Some(cwd),
+        vec!["/bin/sleep".into(), "30".into()],
+        None,
+        None,
+    )
+    .unwrap();
+    let state = root.join("tmux.state");
+    let _env = lock_env(&[
+        ("SEAT_TMUX", fake_tmux().into()),
+        ("SEAT_FAKE_STATE", state.into_os_string()),
+    ]);
+
+    cmd_up(&root, &["opus".to_string()]).unwrap();
+    cmd_down(&root, &["opus".to_string(), "opus".to_string()]).unwrap();
+    assert!(running_seats(&fake_tmux()).unwrap().is_empty());
+
+    // No pane left: still success.
+    cmd_down(&root, &["opus".to_string()]).unwrap();
+    assert!(panes(&fake_tmux()).unwrap().is_empty());
+}
+
 /// `gallery` used to capture tmux's stdout, so attach failed with
 /// "not a terminal" on a real shell. The probe is re-exec'd with a
 /// pty as its terminal and a script that exits 0 only when both
