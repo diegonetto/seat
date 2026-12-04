@@ -292,10 +292,13 @@ pub fn cmd_up(root: &Path, names: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `seat down [NAME...]` — kill those seats' panes. No names
-/// stops every registered seat. Prints no message body and reads
-/// nothing: unread mail waits for a later `read`. A
-/// registered seat that is already stopped is success.
+/// `seat down [NAME...]` — kill every pane those seats have in the
+/// `swarm` session, dead-but-listed and live alike: a seat whose
+/// command once exited keeps that dead pane listed beside the live
+/// pane a later `up` started, and both go. No names stops every
+/// registered seat. Prints no message body and reads nothing: unread
+/// mail waits for a later `read`. A registered seat that is already
+/// stopped is success.
 pub fn cmd_down(root: &Path, names: &[String]) -> Result<()> {
     board::ensure_board(root)?;
     let registered = verbs::sorted_seat_names(root)?;
@@ -310,28 +313,32 @@ pub fn cmd_down(root: &Path, names: &[String]) -> Result<()> {
         }
         names.iter().map(|s| s.as_str()).collect()
     };
-    // One kill per seat: a name twice on the command line is one pane.
-    let mut seen = BTreeSet::new();
-    for n in targets {
-        if !seen.insert(n) {
-            continue;
-        }
-        kill_seat_pane_if(n, None)?;
+    // A name twice on the command line is one target.
+    let targets: BTreeSet<&str> = targets.into_iter().collect();
+    if targets.is_empty() {
+        return Ok(()); // no seats: no multiplexer call at all
+    }
+    // One listing, then each of the targets' panes dies once.
+    let prog = tmux_prog();
+    for pane in panes(&prog)?
+        .into_iter()
+        .filter(|p| p.session == SESSION && targets.contains(p.seat.as_str()))
+    {
+        tmux_ok(&prog, &["kill-pane", "-t", &pane.id])?;
     }
     Ok(())
 }
 
-/// The `down` path for one pane: kill this seat's own pane in the
-/// `swarm` session (dead-but-listed counts; a seat with no pane is a
-/// no-op). The dispatcher's idle sleep stops a pane through here too —
-/// the same command and the same target, never a signal by pid, never
-/// a pane the board did not start. `only_if` names the pane id the
+/// Kill one of this seat's own panes in the `swarm` session (a seat
+/// with no pane is a no-op). The dispatcher's idle sleep stops a pane
+/// through here: `kill-pane` on the pane id, never a signal by pid,
+/// never a pane the board did not start. `only_if` names the pane id the
 /// caller's decision was about: the search then skips dead-but-listed
 /// panes, so a dead listing never shields the live pane the decision
 /// named, and a live pane that is another pane — a replacement under
-/// the same seat name — is left standing. Without `only_if`
-/// (`cmd_down`) the first pane listed for the seat dies, dead-but-
-/// listed included. True when a pane was killed.
+/// the same seat name — is left standing. Without `only_if` the first
+/// pane listed for the seat dies, dead-but-listed included. True when
+/// a pane was killed.
 pub fn kill_seat_pane_if(name: &str, only_if: Option<&str>) -> Result<bool> {
     let prog = tmux_prog();
     let swarm: Vec<Pane> = panes(&prog)?
