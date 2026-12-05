@@ -525,6 +525,22 @@ class RoleWakeTest(unittest.TestCase):
         self.assertEqual(json.loads(self.harness.read_text())['codex_bin'], '/stub/codex')
         self.assertTrue(any(c[-2:] == ['/quit', 'Enter'] for c in self.calls()))
 
+    def set_argv(self, argv):
+        value = json.loads(self.harness.read_text())
+        value['argv'] = argv
+        self.harness.write_text(json.dumps(value))
+
+    def test_codex_effort_flag_is_not_a_resume(self):
+        # Codex's `-c key=value` sets a config value; it is not claude's `-c` (continue).
+        self.fixture('codex-main', wrapped=False)
+        self.set_argv(['/stub/codex', '-c', 'model_reasoning_effort=medium'])
+        self.assertEqual(self.invoke(), {'status': 'awake', 'url': EXPECTED_URL})
+        changed = json.loads(self.harness.read_text())
+        self.assertEqual(changed['argv'],
+                         [str(self.home / '.local/bin/hapi'), 'codex', '-c', 'model_reasoning_effort=medium'])
+        self.assertEqual(changed['codex_bin'], '/stub/codex')
+        self.assertTrue(any(c[0] == 'tmux' and 'send-keys' in c and '/quit' in c for c in self.calls()))
+
     def test_plain_claude_cutover(self):
         self.fixture('opus-main', wrapped=False)
         self.assertEqual(self.invoke()['status'], 'awake')
@@ -1121,6 +1137,54 @@ class RoleWakeTest(unittest.TestCase):
                 self.assertTrue(result['reason'].startswith('grok-main is running in its terminal, but '))
                 self.assertEqual(self.harness.read_bytes(), original)
                 (self.root / 'calls.jsonl').unlink()
+
+    def test_codex_effort_flag_down_is_cut_over(self):
+        self.down_fixture('codex-main', wrapped=False)
+        self.set_argv(['/stub/codex', '-c', 'model_reasoning_effort=medium'])
+        value = self.invoke()
+        self.assert_started_down(value)
+        self.assertNotEqual(value['status'], 'up')
+        self.assertNotIn('resumes an old session', value.get('reason', ''))
+        changed = json.loads(self.harness.read_text())
+        self.assertEqual(changed['argv'],
+                         [str(self.home / '.local/bin/hapi'), 'codex', '-c', 'model_reasoning_effort=medium'])
+        self.assertEqual(changed['codex_bin'], '/stub/codex')
+
+    def test_non_config_dash_c_and_resume_words_still_block(self):
+        cases = [
+            ('opus-main', ['/stub/claude', '-c']),
+            ('opus-main', ['/stub/claude', '-c', 'model=x']),
+            ('codex-main', ['/stub/codex', '-c']),
+            ('codex-main', ['/stub/codex', '-c', 'medium']),
+            ('codex-main', ['/stub/codex', '-c=model_reasoning_effort=medium']),
+            ('codex-main', ['/stub/codex', '-c', 'resume=old']),
+            ('codex-main', ['/stub/codex', 'resume', 'old']),
+            ('codex-main', ['/stub/codex', '--resume', 'old']),
+            ('codex-main', ['/stub/codex', '-c', 'model_reasoning_effort=medium', 'resume', 'old']),
+            ('codex-main', ['/stub/codex', '-c', 'model_reasoning_effort=medium', '--resume', 'old']),
+        ]
+        for seat, argv in cases:
+            with self.subTest(pane='up', argv=argv):
+                self.fixture(seat, wrapped=False)
+                self.set_argv(argv)
+                value = self.no_mutation('failed')
+                self.assertEqual(value['reason'],
+                                 "the seat's stored command resumes an old session; a fresh wake is required")
+                (self.root / 'calls.jsonl').unlink(missing_ok=True)
+            with self.subTest(pane='down', argv=argv):
+                self.down_fixture(seat, wrapped=False)
+                self.state['plain_up'] = True
+                self.save()
+                self.set_argv(argv)
+                original = self.harness.read_bytes()
+                value = self.invoke()
+                self.assertEqual(value, {'status': 'up', 'reason': seat + ' is running in its terminal, but its '
+                                         'command resumes an old session, so it has no phone session yet'})
+                self.assertEqual(self.harness.read_bytes(), original)
+                self.assertFalse(list(self.runtime.glob('harness.json.pre-hapi.*')))
+                self.assertEqual([c for c in self.calls() if c[0] == 'seat'], [['seat', 'up', seat]])
+                self.assertFalse(any('send-keys' in c for c in self.calls()))
+                (self.root / 'calls.jsonl').unlink(missing_ok=True)
 
     def test_down_start_failure_restores_harness(self):
         self.down_fixture('grok-main', wrapped=False)
