@@ -438,6 +438,17 @@ class Wake:
         return (self.kind == "claude" and bool(argv) and Path(argv[0]).name == "hapi-chrome"
                 and argv[1:2] == ["claude"])
 
+    def resumes(self, argv):
+        """True when argv resumes an old session. Codex's `-c key=value` sets a config value, not a resume; the
+        value itself is still checked, so `-c resume=…` blocks."""
+        args = argv[1:]
+        for i, arg in enumerate(args):
+            if self.kind == "codex" and arg == "-c" and i + 1 < len(args) and "=" in args[i + 1]:
+                continue
+            if arg.split("=", 1)[0] in RESUME:
+                return True
+        return False
+
     def wrap_blocker(self):
         """Plain reason this plain harness cannot be moved under HAPI, or None."""
         argv = self.harness["argv"]
@@ -445,7 +456,7 @@ class Wake:
             return "glm has no phone session yet"
         if Path(argv[0]).name in ("env", "hapi"):
             return "its command uses a wrapper the phone link cannot take over yet"
-        if any(arg.split("=", 1)[0] in RESUME for arg in argv[1:]):
+        if self.resumes(argv):
             return "its command resumes an old session, so it has no phone session yet"
         return None
 
@@ -507,7 +518,7 @@ class Wake:
     def cutover(self):
         argv = self.harness["argv"]
         # Do not inherit a stored resume/continue command on this fresh-wake path.
-        if any(arg.split("=", 1)[0] in RESUME for arg in argv[1:]):
+        if self.resumes(argv):
             fail("the seat's stored command resumes an old session; a fresh wake is required")
         changed = dict(self.harness)
         changed["argv"] = [self.hapi, self.kind, *argv[1:]]
