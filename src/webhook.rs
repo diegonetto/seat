@@ -164,8 +164,7 @@ pub(crate) fn post(
 ) -> std::result::Result<(), String> {
     // Not `http_agent`: that helper keeps ureq's default of 10
     // redirects, so a 3xx whose Location returns 2xx would count as
-    // delivery. Zero here returns the 3xx as this response (307 and
-    // 308 included); every attempt still posts to `cfg.url`.
+    // delivery.
     let agent = ureq::Agent::new_with_config(
         ureq::config::Config::builder()
             .http_status_as_error(false)
