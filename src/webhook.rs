@@ -153,14 +153,25 @@ pub(crate) fn signature_hex(key: &str, body: &str) -> String {
 
 /// One POST with the shared headers. A signal retries 3x (the
 /// script's `2*attempt` backoff between); a payload POST is attempted
-/// exactly once (at most once per message).
+/// exactly once (at most once per message). A redirect is not
+/// followed: 301, 302, 303, 307, and 308 are this response, and the
+/// Location URL is never requested.
 pub(crate) fn post(
     cfg: &WebhookConfig,
     body: &str,
     attempts: usize,
     sleeper: &dyn Fn(Duration),
 ) -> std::result::Result<(), String> {
-    let agent = crate::hub::http_agent(HTTP_TIMEOUT);
+    // Not `http_agent`: that helper keeps ureq's default of 10
+    // redirects, so a 3xx whose Location returns 2xx would count as
+    // delivery.
+    let agent = ureq::Agent::new_with_config(
+        ureq::config::Config::builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(HTTP_TIMEOUT))
+            .max_redirects(0)
+            .build(),
+    );
     let sig = signature_hex(&cfg.key, body);
     let mut last = String::new();
     for attempt in 1..=attempts {
