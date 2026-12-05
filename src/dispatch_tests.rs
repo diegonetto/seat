@@ -4965,6 +4965,11 @@ fn a_pass_writes_the_heartbeat_on_a_pull_board() {
 const DISPATCH_JSON_UNPARSED: &str =
     "dispatch.json does not parse; mail stays in the inbox until the file is repaired or removed";
 
+/// The one `failure` rest when `dispatch.json` is present but cannot
+/// be read. Pinned here, not read from the pass.
+const DISPATCH_JSON_UNREADABLE: &str =
+    "dispatch.json cannot be read; mail stays in the inbox until the file is repaired or removed";
+
 fn failure_lines(log: &str) -> Vec<&str> {
     log.lines().filter(|l| l.contains(" failure ")).collect()
 }
@@ -5096,4 +5101,51 @@ fn a_missing_dispatch_json_is_a_normal_pass() {
     assert!(failure_lines(&log).is_empty(), "{log}");
     let alarms = std::fs::read_to_string(root.join("dispatch-alarms.json")).unwrap_or_default();
     assert!(!alarms.contains("dispatch-state"), "{alarms}");
+}
+
+/// A present `dispatch.json` that cannot be read (mode 000) blocks
+/// the pass: the bytes stay, the direct stays out of `archive/`, the
+/// hub journal has no `POST-MSG`, one `failure` line says the file
+/// cannot be read, and `dispatch-alarms.json` holds `dispatch-state`
+/// for the seat. Skipped when run as root — root reads mode 000, so
+/// the read does not fail.
+#[test]
+fn an_unreadable_dispatch_json_blocks_the_pass_and_keeps_the_mail() {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root reads a mode 000 file");
+        return;
+    }
+    let (root, hub, mut client) = kit(&[("opus", "s1")], &["s1"]);
+    send(&root, "opus", "do not archive me");
+    mark(&hub, &only_key(&root, "opus"), "invoked");
+    let path = seat::seat_dir(&root, "opus").join("dispatch.json");
+    // Valid state, so a pass that fell through to `load_state` would
+    // deliver and archive the invoked direct.
+    let body = "{}";
+    std::fs::write(&path, body).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let result = dispatch::pass_seat(&root, "opus", &mut client);
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(result.unwrap(), Pass::Blocked);
+    assert_eq!(mode, 0o000, "the pass must not replace the file");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+    assert_eq!(n_files(&root, "opus", "archive"), 0, "nothing archived");
+    assert_eq!(
+        n_files(&root, "opus", "inbox") + n_files(&root, "opus", "draining"),
+        1,
+        "the mail stays in inbox/ or draining/"
+    );
+    assert!(
+        !hub.journal().iter().any(|l| l.starts_with("POST-MSG")),
+        "{:?}",
+        hub.journal()
+    );
+    let log = log_text(&root);
+    let failures = failure_lines(&log);
+    assert_eq!(failures.len(), 1, "{log}");
+    assert!(failures[0].contains(DISPATCH_JSON_UNREADABLE), "{log}");
+    let alarms = std::fs::read_to_string(root.join("dispatch-alarms.json")).unwrap();
+    assert!(alarms.contains("dispatch-state:opus"), "{alarms}");
 }

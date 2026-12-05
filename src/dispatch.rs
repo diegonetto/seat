@@ -32,12 +32,18 @@ const SCAN_EVERY: Duration = Duration::from_secs(2);
 /// The dispatcher's heartbeat at the board root: one timestamp per
 /// pass, the mail watchdog's liveness fact.
 const HEARTBEAT_FILE: &str = "dispatch-heartbeat";
-/// Latched while a seat's `dispatch.json` exists and will not parse.
+/// Latched while a seat's `dispatch.json` cannot be read, or exists
+/// and will not parse.
 const DISPATCH_STATE_CAUSE: &str = "dispatch-state";
 /// The one `failure` rest for that pass. The alarm detail is the same
 /// string, so a repair or a removal can clear the latch later.
 const DISPATCH_JSON_UNPARSED: &str =
     "dispatch.json does not parse; mail stays in the inbox until the file is repaired or removed";
+/// The `failure` rest when a present `dispatch.json` cannot be read
+/// (`NotFound` stays the missing-file pass). The alarm detail is the
+/// same string.
+const DISPATCH_JSON_UNREADABLE: &str =
+    "dispatch.json cannot be read; mail stays in the inbox until the file is repaired or removed";
 
 /// localIds per queued-state call (hub limit).
 pub(crate) const QUEUED_CHUNK: usize = 1000;
@@ -59,8 +65,9 @@ pub(crate) enum Pass {
 }
 
 /// One pass of the hapi adapter for one seat. A `dispatch.json` that
-/// exists and does not parse returns `Pass::Blocked` before anything
-/// else. Otherwise an asleep seat wakes first (`sleep::asleep_preamble`,
+/// exists and does not parse, or that is present but cannot be read,
+/// returns `Pass::Blocked` before anything else. Otherwise an asleep
+/// seat wakes first (`sleep::asleep_preamble`,
 /// its worker's first act), then receive under the lock, update the
 /// state, gate on the session, POST the staged items, then one
 /// queued-state round. An idle seat sleeps here too — never in
@@ -69,9 +76,10 @@ pub(crate) fn pass_seat(root: &Path, seat: &str, hub: &mut Hub) -> Result<Pass> 
     let dir = seat::seat_dir(root, seat);
     // Before `load_state`: a present file that is not UTF-8, or that
     // `serde_json` cannot read as `DispatchState`, does nothing else
-    // for this seat. A missing file, and a file that parses, clears
-    // the latch (so the next breakage alarms again) and runs the pass.
-    // Any other read error is left to `load_state`, unchanged.
+    // for this seat. A read error other than `NotFound` — the file is
+    // present but cannot be read — does the same. A missing file, and
+    // a file that parses, clears the latch (so the next breakage
+    // alarms again) and runs the pass.
     match std::fs::read(dir.join("dispatch.json")) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             alarm::clear(root, Some(seat), DISPATCH_STATE_CAUSE)?;
@@ -89,7 +97,11 @@ pub(crate) fn pass_seat(root: &Path, seat: &str, hub: &mut Hub) -> Result<Pass> 
                 return Ok(Pass::Blocked);
             }
         }
-        Err(_) => {}
+        Err(_) => {
+            log_line(root, "failure", seat, DISPATCH_JSON_UNREADABLE);
+            alarm::fire(root, Some(seat), DISPATCH_STATE_CAUSE, DISPATCH_JSON_UNREADABLE)?;
+            return Ok(Pass::Blocked);
+        }
     }
     let mut state = load_state(&dir);
     // Everything an asleep seat does before the pass's awake work —
