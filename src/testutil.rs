@@ -215,7 +215,10 @@ pub mod fakehub {
         /// inactive when queued-state is first asked, localIds whose
         /// message POST answers 500, session GETs to answer 500 (the
         /// sleep rule must read that as an error, not a quiet session),
-        /// queued-state POSTs to answer 500, each POSTed localId → text.
+        /// queued-state POSTs to answer 500, each POSTed localId → text,
+        /// and sessions whose next GET alone answers inactive, the
+        /// session recorded active as that answer goes out (a same-id
+        /// resume landing right after one read).
         #[derive(Default)]
         pub struct HubCtl {
             pub sessions: BTreeMap<String, bool>,
@@ -228,6 +231,7 @@ pub mod fakehub {
             pub fail_get: BTreeSet<String>,
             pub fail_queued_state: BTreeSet<String>,
             pub texts: BTreeMap<String, String>,
+            pub inactive_once: BTreeSet<String>,
             auths: usize,
             journal: Vec<String>,
         }
@@ -343,6 +347,9 @@ pub mod fakehub {
             ("GET", "") => {
                 if ctl.fail_get.contains(&session) {
                     respond(&mut writer, 500, "{}");
+                } else if ctl.inactive_once.remove(&session) {
+                    ctl.sessions.insert(session.clone(), true);
+                    respond(&mut writer, 200, "{\"session\":{\"active\":false}}");
                 } else if let Some(raw) = ctl.get_bodies.get(&session) {
                     respond(&mut writer, 200, raw);
                 } else {
