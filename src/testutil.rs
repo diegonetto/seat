@@ -426,8 +426,11 @@ pub mod fakehub {
 /// A tiny webhook receiver on 127.0.0.1 (ephemeral port, a thread per
 /// connection): it records every request's header block and body
 /// exactly as sent, and answers with the scripted status (0 = 200).
-/// Tests point the webhook config straight at it; the live panel is
-/// never touched.
+/// A scripted `location` adds that absolute `Location`; otherwise the
+/// answer stays status and `Content-Length` only. `connects` counts
+/// accepted sockets, including one that never parsed as HTTP. Tests
+/// point the webhook config straight at it; the live panel is never
+/// touched.
 pub mod fakewebhook {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
@@ -437,6 +440,10 @@ pub mod fakewebhook {
     pub struct WebCtl {
         /// Answer every request with this status (0 means 200).
         pub status: u16,
+        /// When set, the response carries this absolute `Location`.
+        pub location: Option<String>,
+        /// Accepted connections, counted before the request is parsed.
+        pub connects: usize,
         /// (header block, body) per request, in order.
         pub hits: Vec<(String, String)>,
     }
@@ -455,6 +462,13 @@ pub mod fakewebhook {
             let accept = Arc::clone(&ctl);
             std::thread::spawn(move || {
                 for conn in listener.incoming().flatten() {
+                    // Count the accept before the handler parses, so a
+                    // TLS client hello against this plaintext listener
+                    // is still a connection the redirect tests can see.
+                    {
+                        let mut c = accept.lock().unwrap();
+                        c.connects += 1;
+                    }
                     let ctl = Arc::clone(&accept);
                     std::thread::spawn(move || handle(conn, ctl));
                 }
@@ -468,6 +482,11 @@ pub mod fakewebhook {
 
         pub fn hits(&self) -> Vec<(String, String)> {
             self.ctl.lock().unwrap().hits.clone()
+        }
+
+        /// Accepted sockets, including a connect that never became a hit.
+        pub fn connects(&self) -> usize {
+            self.ctl.lock().unwrap().connects
         }
     }
 
@@ -500,22 +519,28 @@ pub mod fakewebhook {
         if len > 0 && reader.read_exact(&mut body).is_err() {
             return;
         }
-        let status = {
+        let (status, location) = {
             let mut c = ctl.lock().unwrap();
             c.hits
                 .push((headers, String::from_utf8_lossy(&body).into_owned()));
-            if c.status == 0 {
-                200
-            } else {
-                c.status
-            }
+            let status = if c.status == 0 { 200 } else { c.status };
+            (status, c.location.clone())
         };
         let ok = (200..300).contains(&status);
-        let _ = write!(
-            writer,
-            "HTTP/1.1 {status} {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            if ok { "OK" } else { "Fail" }
-        );
+        let reason = if ok { "OK" } else { "Fail" };
+        // Absent `location`: status and Content-Length only, the
+        // response the other tests already see.
+        let _ = if let Some(loc) = location {
+            write!(
+                writer,
+                "HTTP/1.1 {status} {reason}\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+        } else {
+            write!(
+                writer,
+                "HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+        };
         let _ = writer.flush();
     }
 }

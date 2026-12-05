@@ -216,16 +216,28 @@ fn ingest_env() -> std::result::Result<(String, String), String> {
 /// The hq receipt (enabled by the seat marker `webhook.hq-ack`): POST
 /// `{"seat", "message_id"}` to the hq ingest URL with the Access
 /// service-token headers from `~/.config/bll-ingest/env`, User-Agent
-/// `bll-seat-mail/1 (Slix)`, 5 s timeout. Best effort — the caller
-/// drops a failure (never resends it; the payload delivery stands) —
-/// and the secret values never reach a log.
+/// `bll-seat-mail/1 (Slix)`, 5 s timeout. Follows no redirect: a 301,
+/// 302, or 303 is an error and the Location host is never requested.
+/// Best effort — the caller drops a failure (never resends it; the
+/// payload delivery stands) — and the secret values never reach a log.
 pub(crate) fn hq_receipt(
     url: &str,
     seat: &str,
     message_id: &str,
 ) -> std::result::Result<(), String> {
     let (client_id, client_secret) = ingest_env()?;
-    let agent = crate::hub::http_agent(HQ_RECEIPT_TIMEOUT);
+    // Not `http_agent`: that helper keeps ureq's default of 10
+    // redirects. Zero here returns the 3xx as this response, so the
+    // POST body is not replayed. `RedirectFailed` is ureq's refusal
+    // to replay a 307/308 body, and it runs only while a redirect
+    // is followed.
+    let agent = ureq::Agent::new_with_config(
+        ureq::config::Config::builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(HQ_RECEIPT_TIMEOUT))
+            .max_redirects(0)
+            .build(),
+    );
     // Python `json.dumps` default separators: a space after each colon.
     let body = format!(
         "{{\"seat\": {}, \"message_id\": {}}}",
