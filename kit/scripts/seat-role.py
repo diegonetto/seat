@@ -28,7 +28,6 @@ BUSY = re.compile(
 # only when the agent CLI has some other child process. Unknown is busy: never send keys on a guess.
 BACKGROUND = re.compile(r"\b[0-9]+\s+(?:shells?|agents?)\b", re.I)
 AGENT_CLI = re.compile(r"(^|/)(claude|codex|grok|opencode|agy)$")
-NOT_WORK = re.compile(r"mcp", re.I)
 HUB = "http://127.0.0.1:3006/api"
 RESUME = {"resume", "--resume", "--continue", "-c", "-r", "--session-id", "--fork-session"}
 # Child commands named in plain words; their output is never echoed.
@@ -73,12 +72,27 @@ def _agent_pid(pid, proc="/proc", depth=0):
     return None
 
 
+def _not_work(pid, proc="/proc"):
+    """True only when one NUL-separated cmdline field, stripped, equals mcp in any case.
+
+    A field that only contains those letters (mcp-server) is work. A hyphen is a word
+    boundary, so a search of the joined cmdline cannot tell that field from the bridge.
+    An unreadable cmdline is work.
+    """
+    try:
+        with open(f"{proc}/{pid}/cmdline", "rb") as f:
+            raw = f.read()
+    except OSError:
+        return False
+    return any(field.decode("utf-8", "replace").strip().lower() == "mcp" for field in raw.split(b"\0"))
+
+
 def background_work(pane_pid, proc="/proc"):
     """True when the pane's agent CLI has a child that is real work, or when it cannot be told (unknown is busy)."""
     agent = _agent_pid(pane_pid, proc)
     if agent is None:
         return True
-    return any(not NOT_WORK.search(_proc_cmd(c, proc)) for c in _proc_children(agent, proc))
+    return any(not _not_work(c, proc) for c in _proc_children(agent, proc))
 
 
 class Result(Exception):
