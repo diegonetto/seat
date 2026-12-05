@@ -34,6 +34,89 @@ fn register_writes_meta_and_token() {
     assert!(seat::token_path(&dir).is_file());
 }
 
+/// A token file with no meta.json is not a finished seat. After the
+/// bad-cwd and bad-duration checks, register creates the layout, writes
+/// a new meta from this call, leaves the token bytes alone, and returns
+/// Ok. No launch field was passed, so cwd, command, idle-after, and
+/// mail-limit stay unset.
+#[test]
+fn register_with_only_a_token_file_still_writes_meta() {
+    let root = setup();
+    let dir = seat::create(&root, "alpha").unwrap();
+    msg::mint_token(&seat::token_path(&dir)).unwrap();
+    assert!(!seat::meta_path(&dir).exists());
+    let token_before = std::fs::read(seat::token_path(&dir)).unwrap();
+
+    cmd_register(
+        &root,
+        "alpha",
+        "sb",
+        Some("glm".into()),
+        None,
+        Vec::new(),
+        None,
+        None,
+    )
+    .unwrap();
+
+    let meta = seat::read_meta(&dir).unwrap();
+    assert_eq!(meta.harness, "sb");
+    assert_eq!(meta.model.as_deref(), Some("glm"));
+    assert!(meta.last_seen.is_some());
+    assert_eq!(meta.cwd, None);
+    assert_eq!(meta.cmd, None);
+    assert_eq!(meta.idle_after, None);
+    assert_eq!(meta.mail_limit, None);
+    assert_eq!(
+        std::fs::read(seat::token_path(&dir)).unwrap(),
+        token_before,
+        "token bytes unchanged"
+    );
+}
+
+/// The same unfinished seat, with a launch on the retry. The write
+/// stores the passed absolute cwd, command, idle-after, and mail-limit,
+/// and the call returns Ok rather than GhostSeat. Token bytes stay the
+/// bytes already in the file.
+#[test]
+fn register_with_only_a_token_file_and_a_launch_flag_writes_meta() {
+    let root = setup();
+    let dir = seat::create(&root, "alpha").unwrap();
+    msg::mint_token(&seat::token_path(&dir)).unwrap();
+    assert!(!seat::meta_path(&dir).exists());
+    let token_before = std::fs::read(seat::token_path(&dir)).unwrap();
+    let cwd = root.display().to_string();
+
+    cmd_register(
+        &root,
+        "alpha",
+        "sb",
+        Some("glm".into()),
+        Some(cwd.clone()),
+        vec!["/bin/sleep".into(), "5".into()],
+        Some("30m".into()),
+        Some("90m".into()),
+    )
+    .unwrap();
+
+    let meta = seat::read_meta(&dir).unwrap();
+    assert_eq!(meta.harness, "sb");
+    assert_eq!(meta.model.as_deref(), Some("glm"));
+    assert!(meta.last_seen.is_some());
+    assert_eq!(meta.cwd.as_deref(), Some(cwd.as_str()));
+    assert_eq!(
+        meta.cmd.as_deref(),
+        Some(&["/bin/sleep".to_string(), "5".to_string()][..])
+    );
+    assert_eq!(meta.idle_after.as_deref(), Some("30m"));
+    assert_eq!(meta.mail_limit.as_deref(), Some("90m"));
+    assert_eq!(
+        std::fs::read(seat::token_path(&dir)).unwrap(),
+        token_before,
+        "token bytes unchanged"
+    );
+}
+
 #[test]
 fn duplicate_register_keeps_token_and_inbox() {
     let root = setup();

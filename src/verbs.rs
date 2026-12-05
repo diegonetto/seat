@@ -17,7 +17,9 @@ pub fn cmd_init(root: &Path) -> Result<()> {
 /// relative or empty `--cwd`, or an unreadable `--idle-after` or
 /// `--mail-limit`) writes nothing. Each follows the same rule as the
 /// launch fields: omitted keeps the stored value, a passed value
-/// updates it even when cwd and command are omitted.
+/// updates it even when cwd and command are omitted. A token file with
+/// no meta.json is finished here: the layout is created, a new meta is
+/// written from this call, and the token bytes are left as they are.
 pub fn cmd_register(
     root: &Path,
     name: &str,
@@ -49,7 +51,7 @@ pub fn cmd_register(
         }
     }
     let dir = seat::seat_dir(root, name);
-    if seat::meta_path(&dir).exists() || seat::token_path(&dir).exists() {
+    if seat::meta_path(&dir).exists() {
         // Zero words after `--` means the command was omitted, not
         // cleared (contract: register). Nothing passed changes nothing.
         if cwd.is_none() && cmd.is_empty() && idle_after.is_none() && mail_limit.is_none() {
@@ -60,6 +62,25 @@ pub fn cmd_register(
         seat::update_meta(&dir, |m| {
             apply_launch_fields(m, cwd, cmd, idle_after, mail_limit)
         })?;
+        println!("seat '{name}' already registered (token and mail kept)");
+        if launch_changed {
+            println!("seat '{name}' launch updated");
+        }
+        return Ok(());
+    }
+    // Keep an existing token: minting again errors, and reading meta
+    // first is GhostSeat. Write a new record instead.
+    if seat::token_path(&dir).exists() {
+        seat::create(root, name)?;
+        let launch_changed = cwd.is_some() || !cmd.is_empty();
+        let mut meta = seat::Meta {
+            harness: harness.to_string(),
+            model,
+            last_seen: Some(seat::now_ts()),
+            ..Default::default()
+        };
+        apply_launch_fields(&mut meta, cwd, cmd, idle_after, mail_limit);
+        seat::write_meta(&dir, &meta)?;
         println!("seat '{name}' already registered (token and mail kept)");
         if launch_changed {
             println!("seat '{name}' launch updated");
@@ -84,8 +105,7 @@ pub fn cmd_register(
 /// Register's one rule, stated once: a launch field the call omitted
 /// keeps the meta's stored value; a field it passed updates it
 /// (`--cwd`, the command words after `--`, `--idle-after`,
-/// `--mail-limit`). Both of register's paths apply it — a duplicate's
-/// read-modify-write and a new seat's first meta.
+/// `--mail-limit`). Every register write goes through here.
 fn apply_launch_fields(
     meta: &mut seat::Meta,
     cwd: Option<String>,
