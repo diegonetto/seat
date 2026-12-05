@@ -554,6 +554,36 @@ class RoleWakeTest(unittest.TestCase):
         self.save()
         self.assertEqual(self.no_mutation('busy'), {'status': 'busy'})
 
+    def test_mcp_substring_shell_never_sends(self):
+        # Plain grok, captured pane "1 shell", pane_pid is the agent. background_work is the
+        # real function on this tree. A missing pid on /proc is already busy and would pass today.
+        self.fixture('grok-main', wrapped=False)
+        agent = 10
+        target_path = self.runtime / 'wake-target.json'
+        target = json.loads(target_path.read_text())
+        target['pane_pid'] = agent
+        target_path.write_text(json.dumps(target))
+        self.state['pid'] = agent
+        self.state['pane'] = '1 shell'
+        self.save()
+        with tempfile.TemporaryDirectory() as root:
+            BackgroundWorkTest.tree(self, root, {
+                agent: ('/home/x/.local/bin/grok', [11, 12]),
+                11: ('/home/x/.local/share/hapi/hapi-c87da61 mcp --url http://127.0.0.1', []),
+                12: ('bash -lc cd /src/mcp-server && make', []),
+            })
+            real = ROLE.background_work
+            seen = []
+
+            def on_tree(pane_pid, proc='/proc'):
+                seen.append(pane_pid)
+                return real(pane_pid, proc=root)
+
+            self.assertTrue(real(agent, proc=root))
+            with patch.object(ROLE, 'background_work', on_tree):
+                self.assertEqual(self.no_mutation('busy'), {'status': 'busy'})
+            self.assertEqual(seen, [agent])
+
     def test_busy_markers(self):
         self.fixture('grok-main', wrapped=False)
         for marker in ('esc to interrupt', 'Thinking', '2 shells', '1 agent', '3 agents', '⠙ Working',
@@ -1234,7 +1264,7 @@ class RoleWakeTest(unittest.TestCase):
 
 
 class BackgroundWorkTest(unittest.TestCase):
-    """The MCP bridge HAPI spawns is not work; anything else under the agent CLI is; unknown is busy."""
+    """A direct child is not work only when a cmdline field equals mcp; anything else under the agent CLI is; unknown is busy."""
 
     def tree(self, root, procs):
         # procs: {pid: (cmdline, [child pids])}
@@ -1256,6 +1286,25 @@ class BackgroundWorkTest(unittest.TestCase):
             self.tree(root, {10: ("/home/x/.local/bin/claude", [11, 13]),
                              11: ("/home/x/.local/share/hapi/hapi-c87da61 mcp --url http://127.0.0.1", []),
                              13: ("node build.mjs", [])})
+            self.assertTrue(ROLE.background_work(10, proc=root))
+
+    def test_shell_argv_containing_mcp_is_still_busy(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.tree(root, {10: ("/home/x/.local/bin/claude --strict-mcp-config", [11, 12]),
+                             11: ("/home/x/.local/share/hapi/hapi-c87da61 mcp --url http://127.0.0.1", []),
+                             12: ("bash -lc cd /src/mcp-server && make", [])})
+            self.assertTrue(ROLE.background_work(10, proc=root))
+
+    def test_mcp_field_any_case_is_idle_and_unreadable_child_is_busy(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.tree(root, {10: ("/home/x/.local/bin/claude", [11]),
+                             11: ("/home/x/.local/share/hapi/hapi-c87da61 MCP --url http://127.0.0.1", [])})
+            # Spaces live inside the field; stripped, it still equals mcp.
+            (Path(root) / "11" / "cmdline").write_bytes(
+                b"/home/x/.local/share/hapi/hapi-c87da61\0 MCP \0--url\0http://127.0.0.1\0")
+            self.assertFalse(ROLE.background_work(10, proc=root))
+            # A listed child with no cmdline is unreadable, so it stays work beside the bridge.
+            (Path(root) / "10" / "task" / "10" / "children").write_text("11 14")
             self.assertTrue(ROLE.background_work(10, proc=root))
 
     def test_hapi_wrapper_with_mcp_bridge_is_idle(self):
