@@ -226,11 +226,11 @@ pub(crate) fn hq_receipt(
     message_id: &str,
 ) -> std::result::Result<(), String> {
     let (client_id, client_secret) = ingest_env()?;
-    // Built here, not via `http_agent`, so the shared agent keeps
-    // ureq's default of 10 redirects. None are followed: a 3xx is
-    // this response. 307/308 therefore do not replay the POST body
-    // (ureq's `RedirectFailed` is that refusal, and it runs only
-    // while a redirect is being followed).
+    // Not `http_agent`: that helper keeps ureq's default of 10
+    // redirects. Zero here returns the 3xx as this response, so the
+    // POST body is not replayed. `RedirectFailed` is ureq's refusal
+    // to replay a 307/308 body, and it runs only while a redirect
+    // is followed.
     let agent = ureq::Agent::new_with_config(
         ureq::config::Config::builder()
             .http_status_as_error(false)
