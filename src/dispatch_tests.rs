@@ -193,6 +193,64 @@ fn invoked_while_inactive_rotates_the_key_and_resends_once_active() {
     assert!(log.contains(&format!("key={fresh}")), "{log}");
 }
 
+/// The inactive pass moves the in-flight keys before it writes any
+/// alarm: an alarms file that cannot be written still fails the pass,
+/// but the old key no longer stays behind for a same-id resume to
+/// commit on the ending session's invoked mark.
+#[test]
+fn alarm_store_failure_on_inactive_session_still_rotates() {
+    let (root, hub, mut client) = kit(&[("opus", "s1")], &["s1"]);
+    let _env = lock_env(&[
+        ("SEAT_TMUX", OsString::from(fake_tmux())),
+        ("SEAT_FAKE_STATE", root.join("tmux.state").into_os_string()),
+    ]);
+    send(&root, "opus", "posted, then the session ends");
+    let key = only_key(&root, "opus");
+    mark(&hub, &key, "queued");
+    assert_eq!(
+        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+        Pass::Waiting
+    );
+    // The session ends with its mark on the posted key, and the alarms
+    // file is a directory `alarm::store` cannot replace.
+    hub.ctl.lock().unwrap().sessions.insert("s1".into(), false);
+    mark(&hub, &key, "invoked");
+    let alarms = root.join("dispatch-alarms.json");
+    let _ = std::fs::remove_file(&alarms);
+    std::fs::create_dir(&alarms).unwrap();
+    assert!(dispatch::pass_seat(&root, "opus", &mut client).is_err());
+    let dir = seat::seat_dir(&root, "opus");
+    let fresh = format!("{key}#2");
+    let state = dstate::load_state(&dir);
+    assert_eq!(state.items.keys().collect::<Vec<_>>(), vec![&fresh]);
+    assert_eq!(state.items[&fresh].phase, dstate::Phase::Staged);
+    let log = log_text(&root);
+    assert!(
+        !log.contains("alarm") && !log.contains("mail stays staged"),
+        "{log}"
+    );
+    // The same id resumes: the mail is re-sent under the new key and
+    // the ending session's mark archives nothing.
+    std::fs::remove_dir(&alarms).unwrap();
+    hub.ctl.lock().unwrap().sessions.insert("s1".into(), true);
+    assert_eq!(
+        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+        Pass::Waiting
+    );
+    assert_eq!(n_files(&root, "opus", "archive"), 0, "nothing archived");
+    assert_eq!(n_files(&root, "opus", "draining"), 1, "still in flight");
+    let state = dstate::load_state(&dir);
+    assert_eq!(state.items.keys().collect::<Vec<_>>(), vec![&fresh]);
+    assert_eq!(state.items[&fresh].phase, dstate::Phase::Posted);
+    let journal = hub.journal();
+    assert!(
+        journal.contains(&format!("POST-MSG s1 {fresh}")),
+        "{journal:?}"
+    );
+    let log = log_text(&root);
+    assert!(!log.contains("delivered"), "{log}");
+}
+
 /// The partial-POST-failure case of the same rule: the POST loop
 /// persists only after it succeeds, so a loop whose second POST fails
 /// leaves the first message accepted by the hub but recorded Staged
@@ -544,6 +602,92 @@ fn backoff_characterization_queued_worker() {
         assert_eq!(log_text(&root), "");
         assert!(!root.join("dispatch-alarms.json").exists());
     }
+}
+
+/// A session that ends and resumes under the same id inside one
+/// queued-state backoff: the ending session marks the posted key
+/// invoked, and the pass after the wait would see only the resumed
+/// session. The worker reads the session at each 2 s of backoff, so
+/// the inactive read between the end and the resume moves the key and
+/// ends the wait at once; the mail is re-sent under the new key, never
+/// archived on the old mark.
+#[test]
+fn resume_during_queued_backoff_keeps_the_ending_mark_uncommitted() {
+    let (root, hub, _client) = kit(&[("opus", "s1")], &["s1"]);
+    let _env = lock_env(&[
+        ("SEAT_TMUX", OsString::from(fake_tmux())),
+        ("SEAT_FAKE_STATE", root.join("tmux.state").into_os_string()),
+    ]);
+    send(&root, "opus", "queued, then the session ends");
+    let key = only_key(&root, "opus");
+    mark(&hub, &key, "queued");
+    let dir = seat::seat_dir(&root, "opus");
+    let inbox = msg::list_msg_dir(&dir.join("inbox")).unwrap().remove(0);
+    std::fs::rename(
+        &inbox,
+        dir.join("draining").join(inbox.file_name().unwrap()),
+    )
+    .unwrap();
+    let state = format!(
+        "{{\n  \"session\": \"s1\",\n  \"items\": {{\n    \"{key}\": {{\n      \"phase\": \"posted\",\n      \"accepted_at\": \"2026-11-11T00:00:00Z\"\n    }}\n  }}\n}}\n"
+    );
+    std::fs::write(dir.join("dispatch.json"), &state).unwrap();
+    let fresh = format!("{key}#2");
+    let resent = format!("POST-MSG s1 {fresh}");
+    let stop = Arc::new(AtomicBool::new(false));
+    // Sleeper calls returned so far, and how many had returned when a
+    // call first found the resend in the journal.
+    let returned = std::cell::Cell::new(0usize);
+    let before_resend = std::cell::Cell::new(None);
+    dispatch::worker_loop_with_sleep(
+        root.clone(),
+        "opus".into(),
+        hub.config(),
+        Arc::clone(&stop),
+        Waits {
+            first: Duration::from_secs(5),
+            max: Duration::from_secs(5),
+        },
+        &|duration| {
+            assert_eq!(duration, Duration::from_millis(100));
+            if before_resend.get().is_none() && hub.journal().contains(&resent) {
+                before_resend.set(Some(returned.get()));
+                stop.store(true, Ordering::SeqCst);
+            }
+            match returned.get() + 1 {
+                // 2 s slept: the session ends, its mark on the posted
+                // key, and resumes under the same id as the next read
+                // answers.
+                20 => {
+                    mark(&hub, &key, "invoked");
+                    hub.ctl.lock().unwrap().inactive_once.insert("s1".into());
+                }
+                // No read came: the resume lands anyway.
+                21 => {
+                    let mut ctl = hub.ctl.lock().unwrap();
+                    if ctl.inactive_once.remove("s1") {
+                        ctl.sessions.insert("s1".into(), true);
+                    }
+                }
+                n if n > 500 => stop.store(true, Ordering::SeqCst), // never hang
+                _ => {}
+            }
+            returned.set(returned.get() + 1);
+        },
+    );
+    assert_eq!(
+        before_resend.get(),
+        Some(20),
+        "the resend came late or never: {:?}",
+        hub.journal()
+    );
+    assert_eq!(n_files(&root, "opus", "archive"), 0, "nothing archived");
+    assert_eq!(n_files(&root, "opus", "draining"), 1, "still in flight");
+    let state = dstate::load_state(&dir);
+    assert_eq!(state.items.keys().collect::<Vec<_>>(), vec![&fresh]);
+    assert_eq!(state.items[&fresh].phase, dstate::Phase::Posted);
+    let log = log_text(&root);
+    assert!(!log.contains("delivered"), "{log}");
 }
 
 /// A waiting worker sleeps up to its 5-minute queued-state backoff

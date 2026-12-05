@@ -165,6 +165,16 @@ pub(crate) fn pass_seat(root: &Path, seat: &str, hub: &mut Hub) -> Result<Pass> 
                                 // response — this one, active or not — clears the transport
                                 // causes (`no-answer`, `hub-auth`).
     let active = hub.session_active(&session)?;
+    // Items in flight must not commit on an invoked mark the ending
+    // session made (see `rotate_in_flight`); one recorded Staged may be
+    // mail the hub accepted before a POST loop failed or crashed
+    // partway, so every in-flight item rotates. The rotation reaches
+    // disk before any alarm write: an alarms file that cannot be
+    // written fails the pass below, and must not leave the old key in
+    // place for a same-id resume to commit.
+    if !active && rotate_in_flight(&mut state) {
+        store_state(&dir, &state)?;
+    }
     alarm::clear(root, Some(seat), alarm::NO_ANSWER)?;
     alarm::clear(root, None, alarm::HUB_AUTH)?;
     if active {
@@ -176,13 +186,6 @@ pub(crate) fn pass_seat(root: &Path, seat: &str, hub: &mut Hub) -> Result<Pass> 
             alarm::SESSION_INACTIVE,
             &format!("session {session} is not active"),
         )?;
-        // Items in flight must not commit on an invoked mark the
-        // ending session made (see `rotate_in_flight`); one recorded
-        // Staged may be mail the hub accepted before a POST loop
-        // failed or crashed partway, so every in-flight item rotates.
-        if rotate_in_flight(&mut state) {
-            store_state(&dir, &state)?;
-        }
         log_line(
             root,
             "failure",
@@ -517,9 +520,12 @@ fn fresh_work(root: &Path, seat: &str) -> bool {
 /// The worker body: pass after pass until idle, blocked, or stopped.
 /// A Waiting pass backs off (doubling to waits.max) but is woken by
 /// fresh work, so new mail and binding changes are received and
-/// POSTed at once — the 2-second scan's promise, held mid-backoff. A
-/// failure is logged, classified into the no-answer / hub-auth alarms
-/// (once per cause), and ends the worker; the scan retries in 2 s.
+/// POSTed at once — the 2-second scan's promise, held mid-backoff.
+/// Every 2 s of backoff the bound session is read too
+/// (`sample_session`): an ended session moves the in-flight keys and
+/// ends the wait. A failure is logged, classified into the no-answer /
+/// hub-auth alarms (once per cause), and ends the worker; the scan
+/// retries in 2 s.
 pub(crate) fn worker_loop(
     root: PathBuf,
     seat: String,
@@ -557,10 +563,25 @@ pub(crate) fn worker_loop_with_sleep(
         }
         if wait {
             let mut left = backoff;
+            // Time slept in this wait: the session is read at each
+            // `SCAN_EVERY` it reaches with time still left (the slice
+            // that finishes the wait leaves that read to the pass).
+            let mut slept = Duration::ZERO;
+            let mut next_sample = SCAN_EVERY;
             while left > Duration::ZERO && !stop.load(Ordering::SeqCst) && !fresh_work(&root, &seat)
             {
-                sleeper(left.min(SLICE));
-                left -= left.min(SLICE);
+                if slept >= next_sample {
+                    next_sample += SCAN_EVERY;
+                    match sample_session(&root, &seat, &mut hub) {
+                        Sample::Wait => {}
+                        Sample::Pass => break, // time left: the backoff does not grow
+                        Sample::Stop => return,
+                    }
+                }
+                let step = left.min(SLICE);
+                sleeper(step);
+                left -= step;
+                slept += step;
             }
             // The full backoff elapsed (not a fresh-work wake): grow it.
             if left == Duration::ZERO {
@@ -570,6 +591,44 @@ pub(crate) fn worker_loop_with_sleep(
             backoff = waits.first;
         }
     }
+}
+
+/// What one mid-backoff session read decided.
+enum Sample {
+    /// Keep waiting: no binding, an active session, or a hub error.
+    Wait,
+    /// The session read inactive and the in-flight keys moved on disk:
+    /// end the wait and pass at once.
+    Pass,
+    /// The moved keys did not reach disk (logged): the worker ends.
+    Stop,
+}
+
+/// The mid-backoff session read. A session that ends and resumes under
+/// the same id inside one queued-state backoff leaves the ending
+/// session's invoked mark on the in-flight keys, and a pass that sees
+/// only the resumed session would commit that unread mail. Read
+/// inactive, every in-flight item moves to a fresh delivery key
+/// (`rotate_in_flight`) before the next pass. No binding, an active
+/// session, or a hub error keeps waiting with no log line and the
+/// stored keys left as they are: the next pass reads the session
+/// itself.
+fn sample_session(root: &Path, seat: &str, hub: &mut Hub) -> Sample {
+    let Some(session) = bound_session(root, seat) else {
+        return Sample::Wait;
+    };
+    if !matches!(hub.session_active(&session), Ok(false)) {
+        return Sample::Wait;
+    }
+    let dir = seat::seat_dir(root, seat);
+    let mut state = load_state(&dir);
+    if rotate_in_flight(&mut state) {
+        if let Err(e) = store_state(&dir, &state) {
+            log_failure(root, seat, &e);
+            return Sample::Stop;
+        }
+    }
+    Sample::Pass
 }
 
 /// One failure line plus its alarm classification: a hub refusing auth
