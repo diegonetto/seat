@@ -1634,6 +1634,158 @@ fn a_failed_hq_receipt_is_best_effort_and_never_resent_isolated() {
     assert_eq!(hq.hits().len(), 1, "no receipt without credentials");
 }
 
+/// Absolute `Location` (`http://` or `https://`) of a receiver that
+/// records a hit only if something actually connects.
+fn absolute_location(landed: &FakeWebhook, scheme: &str) -> String {
+    format!(
+        "{scheme}://{}/landed",
+        landed.url().trim_start_matches("http://")
+    )
+}
+
+/// A 301, 302, or 303 from the receipt URL is an error, and the
+/// Location host — absolute `http://` or `https://` — receives no
+/// request. HOME is a throwaway so the ingest env is the test's.
+#[test]
+fn hq_receipt_redirect_is_not_followed() {
+    let mut env = lock_env(&[]);
+    crate::testutil::with_throwaway_home(&mut env, |_| {
+        hq_receipt_redirect_is_not_followed_isolated()
+    });
+}
+
+fn hq_receipt_redirect_is_not_followed_isolated() {
+    ingest_env_file();
+    for status in [301_u16, 302, 303] {
+        for scheme in ["http", "https"] {
+            let hq = FakeWebhook::start();
+            let landed = FakeWebhook::start();
+            let location = absolute_location(&landed, scheme);
+            {
+                let mut ctl = hq.ctl.lock().unwrap();
+                ctl.status = status;
+                ctl.location = Some(location);
+            }
+            webhook::hq_receipt(&hq.url(), "kotek-grokbot", "abcdef12")
+                .expect_err(&format!("a {status} to {scheme}:// is an error"));
+            assert_eq!(
+                hq.hits().len(),
+                1,
+                "{status} {scheme}: the receipt URL was requested once"
+            );
+            assert_eq!(
+                landed.hits().len(),
+                0,
+                "{status} {scheme}: the Location host parsed no request"
+            );
+            assert_eq!(
+                landed.connects(),
+                0,
+                "{status} {scheme}: the Location host accepted no connection"
+            );
+        }
+    }
+}
+
+/// The request that receives the redirect is still the receipt: both
+/// Access headers and the `{"seat", "message_id"}` body, on the URL
+/// argument, with nothing sent to the Location host.
+#[test]
+fn hq_receipt_redirect_keeps_the_access_headers_on_the_first_request() {
+    let mut env = lock_env(&[]);
+    crate::testutil::with_throwaway_home(&mut env, |_| {
+        hq_receipt_redirect_keeps_the_access_headers_on_the_first_request_isolated()
+    });
+}
+
+fn hq_receipt_redirect_keeps_the_access_headers_on_the_first_request_isolated() {
+    ingest_env_file();
+    let hq = FakeWebhook::start();
+    let landed = FakeWebhook::start();
+    {
+        let mut ctl = hq.ctl.lock().unwrap();
+        ctl.status = 302;
+        ctl.location = Some(absolute_location(&landed, "https"));
+    }
+    webhook::hq_receipt(&hq.url(), "kotek-grokbot", "abcdef12")
+        .expect_err("the redirect is an error");
+    assert_eq!(hq.hits().len(), 1, "the one request, to the URL argument");
+    assert_eq!(landed.connects(), 0, "the Location host was not contacted");
+    let (headers, body) = hq.hits()[0].clone();
+    assert_eq!(
+        body, "{\"seat\": \"kotek-grokbot\", \"message_id\": \"abcdef12\"}",
+        "the exact receipt body"
+    );
+    assert!(
+        headers.contains("cf-access-client-id: cf-client-123\n"),
+        "{headers}"
+    );
+    assert!(
+        headers.contains("cf-access-client-secret: cf-secret-456\n"),
+        "{headers}"
+    );
+}
+
+/// A redirected receipt stays best effort, the same path a 500 takes:
+/// `ring_once` returns true, the id stays delivered, the log line is
+/// `hq receipt <id> failed` with no status, no Location host, and no
+/// secret, and the next ring sends no second receipt.
+#[test]
+fn hq_receipt_redirect_logs_failure_without_the_secret() {
+    let mut env = lock_env(&[]);
+    crate::testutil::with_throwaway_home(&mut env, |_| {
+        hq_receipt_redirect_logs_failure_without_the_secret_isolated()
+    });
+}
+
+fn hq_receipt_redirect_logs_failure_without_the_secret_isolated() {
+    let hook = FakeWebhook::start();
+    let hq = FakeWebhook::start();
+    let landed = FakeWebhook::start();
+    let host = landed.url().trim_start_matches("http://").to_string();
+    {
+        let mut ctl = hq.ctl.lock().unwrap();
+        ctl.status = 301;
+        ctl.location = Some(format!("https://{host}/landed"));
+    }
+    let root = kotek_board(&hook.url());
+    ingest_env_file();
+    hq_mail(&root, "redirected receipt", "abcdef12", "inbox", false);
+    let cfg = ack_cfg(&hook.url(), &hq.url());
+    assert_eq!(
+        webhook::ring_once(&root, "kotek-grokbot", &cfg, &no_sleep).unwrap(),
+        true,
+        "the delivery stands: a redirected receipt is not a failed ring"
+    );
+    assert_eq!(
+        webhook::id_list(&kotek_dir(&root).join("webhook-delivered.json")),
+        ["abcdef12".to_string()],
+        "the id is delivered"
+    );
+    assert_eq!(hq.hits().len(), 1, "one receipt attempt");
+    assert_eq!(landed.connects(), 0, "the Location host was not contacted");
+    assert_eq!(
+        webhook::ring_once(&root, "kotek-grokbot", &cfg, &no_sleep).unwrap(),
+        false
+    );
+    assert_eq!(hq.hits().len(), 1, "the failed receipt is not retried");
+    assert_eq!(landed.connects(), 0, "the retry did not contact Location");
+    assert_eq!(hook.hits().len(), 1, "the delivered payload is not resent");
+    pin_log(
+        &root,
+        &[
+            "delivered seat=kotek-grokbot id=abcdef12 mode=payload",
+            "failure seat=kotek-grokbot hq receipt abcdef12 failed",
+        ],
+    );
+    let log = std::fs::read_to_string(root.join("dispatch.log")).unwrap_or_default();
+    assert!(
+        !log.contains("cf-secret-456") && !log.contains("cf-client-123"),
+        "access values in the log: {log}"
+    );
+    assert!(!log.contains(&host), "the Location host in the log: {log}");
+}
+
 /// A missing ingest env names the exact path it could not read:
 /// `$HOME/.config/bll-ingest/env`, HOME read with the `.` fallback,
 /// no other spelling.
