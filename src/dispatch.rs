@@ -522,7 +522,7 @@ fn fresh_work(root: &Path, seat: &str) -> bool {
 /// fresh work, so new mail and binding changes are received and
 /// POSTed at once — the 2-second scan's promise, held mid-backoff.
 /// Every 2 s of backoff the bound session is read too
-/// (`sample_session`): an ended session moves the in-flight keys and
+/// (`session_ended`): an ended session moves the in-flight keys and
 /// ends the wait. A failure is logged, classified into the no-answer /
 /// hub-auth alarms (once per cause), and ends the worker; the scan
 /// retries in 2 s.
@@ -572,10 +572,13 @@ pub(crate) fn worker_loop_with_sleep(
             {
                 if slept >= next_sample {
                     next_sample += SCAN_EVERY;
-                    match sample_session(&root, &seat, &mut hub) {
-                        Sample::Wait => {}
-                        Sample::Pass => break, // time left: the backoff does not grow
-                        Sample::Stop => return,
+                    match session_ended(&root, &seat, &mut hub) {
+                        Ok(false) => {}
+                        Ok(true) => break, // time left: the backoff does not grow
+                        Err(e) => {
+                            log_failure(&root, &seat, &e);
+                            return;
+                        }
                     }
                 }
                 let step = left.min(SLICE);
@@ -593,42 +596,29 @@ pub(crate) fn worker_loop_with_sleep(
     }
 }
 
-/// What one mid-backoff session read decided.
-enum Sample {
-    /// Keep waiting: no binding, an active session, or a hub error.
-    Wait,
-    /// The session read inactive and the in-flight keys moved on disk:
-    /// end the wait and pass at once.
-    Pass,
-    /// The moved keys did not reach disk (logged): the worker ends.
-    Stop,
-}
-
-/// The mid-backoff session read. A session that ends and resumes under
-/// the same id inside one queued-state backoff leaves the ending
-/// session's invoked mark on the in-flight keys, and a pass that sees
-/// only the resumed session would commit that unread mail. Read
-/// inactive, every in-flight item moves to a fresh delivery key
-/// (`rotate_in_flight`) before the next pass. No binding, an active
-/// session, or a hub error keeps waiting with no log line and the
+/// The mid-backoff session read: true when the bound session read
+/// inactive and the in-flight keys moved on disk. A session that ends
+/// and resumes under the same id inside one queued-state backoff
+/// leaves the ending session's invoked mark on the in-flight keys, and
+/// a pass that sees only the resumed session would commit that unread
+/// mail. Read inactive, every in-flight item moves to a fresh delivery
+/// key (`rotate_in_flight`) before the next pass. No binding, an
+/// active session, or a hub error is false, with no log line and the
 /// stored keys left as they are: the next pass reads the session
-/// itself.
-fn sample_session(root: &Path, seat: &str, hub: &mut Hub) -> Sample {
+/// itself. Only a store failure is an error.
+fn session_ended(root: &Path, seat: &str, hub: &mut Hub) -> Result<bool> {
     let Some(session) = bound_session(root, seat) else {
-        return Sample::Wait;
+        return Ok(false);
     };
     if !matches!(hub.session_active(&session), Ok(false)) {
-        return Sample::Wait;
+        return Ok(false);
     }
     let dir = seat::seat_dir(root, seat);
     let mut state = load_state(&dir);
     if rotate_in_flight(&mut state) {
-        if let Err(e) = store_state(&dir, &state) {
-            log_failure(root, seat, &e);
-            return Sample::Stop;
-        }
+        store_state(&dir, &state)?;
     }
-    Sample::Pass
+    Ok(true)
 }
 
 /// One failure line plus its alarm classification: a hub refusing auth
