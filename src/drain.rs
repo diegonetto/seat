@@ -150,14 +150,19 @@ fn report_failures(received: &Received) -> Result<()> {
 /// prints it (redelivery line included), and commit nothing — the
 /// mail stays in `draining/` until the bot that leased it names its ids
 /// done (`done`) or the deadline passes. Order per file: staged,
-/// deadline set, printed; a file whose deadline cannot be set is not
-/// printed and the command fails naming it. Each file leased appends
-/// one `leased` line to `dispatch.log` after its deadline is set
+/// deadline set, printed, logged; a file whose deadline cannot be set
+/// is not printed and the command fails naming it. A file whose print
+/// fails gets its old mtime back — the reader never got it, so it is
+/// not leased and the next read prints it — and the command fails
+/// with that error, logging no lease for it and stamping nothing;
+/// files printed before it stay leased. Each file leased appends one
+/// `leased` line to `dispatch.log` after its print succeeds
 /// (`lease_trace`: who took it); a line that cannot be written never
 /// fails the lease. Mail leased by an earlier
 /// lease is left alone by `receive` and printed by nobody. A lease
-/// stamps `last_drained` on every call — after printing, including a
-/// call that printed nothing: a reader that only leases still reads.
+/// stamps `last_drained` on every call that prints without error —
+/// after printing, including a call that printed nothing: a reader
+/// that only leases still reads.
 pub fn hold(root: &Path, seat_name: &str, out: &mut dyn Write) -> Result<()> {
     board::ensure_board(root)?;
     let dir = seat::seat_dir(root, seat_name);
@@ -171,19 +176,34 @@ pub fn hold(root: &Path, seat_name: &str, out: &mut dyn Write) -> Result<()> {
     let deadline = SystemTime::now() + LEASE;
     for d in &received.directs {
         let staged = dir.join("draining").join(&d.file_name);
-        set_mtime(&staged, deadline).map_err(|e| {
+        let cannot_set = |e: std::io::Error| {
             SeatError::Drain(format!(
                 "cannot set the lease deadline on {}: {e}",
                 staged.display()
             ))
-        })?;
+        };
+        // The mtime before the lease, put back if the print fails.
+        let before = std::fs::metadata(&staged)
+            .and_then(|m| m.modified())
+            .map_err(cannot_set)?;
+        set_mtime(&staged, deadline).map_err(cannot_set)?;
+        if let Err(e) = write_direct(d, out) {
+            // The reader never got it: clear the deadline so the next
+            // read prints it, log no lease, stamp nothing.
+            set_mtime(&staged, before).map_err(|re| {
+                SeatError::Drain(format!(
+                    "cannot clear the lease deadline on {}: {re}",
+                    staged.display()
+                ))
+            })?;
+            return Err(e.into());
+        }
         dstate::log_line(
             root,
             "leased",
             seat_name,
             &lease_trace(&d.header.id, deadline),
         );
-        write_direct(d, out)?;
     }
 
     // The hold itself is a read: stamp the reader alive (as `commit`
@@ -1096,6 +1116,146 @@ mod tests {
         let staged = msg::list_msg_dir(&dir.join("draining")).unwrap();
         assert_eq!(staged.len(), 1);
         assert!(leased(&staged[0]));
+    }
+
+    /// A reader's stdout that takes bytes until `refuse` says the
+    /// bytes it already took are enough, then fails every write.
+    struct BrokenOut {
+        took: Vec<u8>,
+        refuse: fn(&[u8]) -> bool,
+    }
+
+    impl Write for BrokenOut {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if (self.refuse)(&self.took) {
+                return Err(std::io::Error::other("the reader went away"));
+            }
+            self.took.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A `--lease` whose print fails hands the reader nothing, so it
+    /// leases nothing: the error comes back, the staged file gets its
+    /// old mtime back, no `leased` line is written, `last_drained` is
+    /// not stamped — and the next `--lease` prints the message, under
+    /// the redelivery line (it was already in `draining/`).
+    #[test]
+    fn hold_print_failure_leaves_the_message_readable() {
+        let root = setup();
+        verbs::cmd_send(&root, Some("alpha"), "beta", "never got it", None).unwrap();
+        let dir = seat::seat_dir(&root, "beta");
+
+        let mut out = BrokenOut {
+            took: Vec::new(),
+            refuse: |_| true,
+        };
+        let r = hold(&root, "beta", &mut out);
+        assert!(matches!(r, Err(SeatError::Io(_))), "{r:?}");
+
+        let staged = msg::list_msg_dir(&dir.join("draining")).unwrap();
+        assert_eq!(staged.len(), 1);
+        assert!(!leased(&staged[0]), "the deadline was cleared");
+        assert!(leased_lines(&root).is_empty(), "no lease is logged");
+        assert!(seat::read_meta(&dir).unwrap().last_drained.is_none());
+
+        let (r2, text) = hold_str(&root, "beta");
+        r2.unwrap();
+        let line = format!(
+            "[redelivery] check whether you already did this; if so, only run: seat done {}\n",
+            id_of(&staged[0])
+        );
+        assert!(text.starts_with(&line), "the line comes first: {text}");
+        assert!(text.contains("never got it"), "{text}");
+        assert!(text.contains("[direct]"));
+        assert!(leased(&staged[0]), "the retry leased it");
+    }
+
+    /// Mail a failing `--lease` printed before the failure stays
+    /// leased, with its one `leased` line; the message whose print
+    /// failed does not, and only it comes back on the next `--lease`.
+    #[test]
+    fn hold_print_failure_keeps_earlier_printed_leases() {
+        let root = setup();
+        verbs::cmd_send(&root, Some("alpha"), "beta", "one", None).unwrap();
+        // Distinct send timestamps: `one` is staged, and printed, first.
+        std::thread::sleep(Duration::from_millis(2));
+        verbs::cmd_send(&root, Some("alpha"), "beta", "two", None).unwrap();
+        let dir = seat::seat_dir(&root, "beta");
+        let inbox = msg::list_msg_dir(&dir.join("inbox")).unwrap();
+        assert_eq!(inbox.len(), 2);
+        let (one, two) = (
+            dir.join("draining").join(inbox[0].file_name().unwrap()),
+            dir.join("draining").join(inbox[1].file_name().unwrap()),
+        );
+        let (one_id, two_id) = (id_of(&one), id_of(&two));
+
+        // Takes `one`'s print, then fails `two`'s.
+        let mut out = BrokenOut {
+            took: Vec::new(),
+            refuse: |took| String::from_utf8_lossy(took).contains("\none\n"),
+        };
+        let r = hold(&root, "beta", &mut out);
+        assert!(matches!(r, Err(SeatError::Io(_))), "{r:?}");
+        assert!(String::from_utf8_lossy(&out.took).contains(&one_id));
+
+        assert!(leased(&one), "the printed message stays leased");
+        assert!(!leased(&two), "the failed print is not leased");
+        let lines = leased_lines(&root);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with(&format!("leased seat=beta id={one_id} ")),
+            "{lines:?}"
+        );
+        assert!(seat::read_meta(&dir).unwrap().last_drained.is_none());
+
+        let (r2, text) = hold_str(&root, "beta");
+        r2.unwrap();
+        assert!(
+            text.contains(&two_id) && text.lines().any(|l| l == "two"),
+            "{text}"
+        );
+        assert!(
+            !text.contains(&one_id) && !text.lines().any(|l| l == "one"),
+            "{text}"
+        );
+    }
+
+    /// The `leased` line follows a print that succeeded: a failed print
+    /// logs nothing, and a successful lease (here another seat's mail)
+    /// still logs its one line and leaves the file leased. A log that
+    /// cannot be written is `an_unwritable_log_does_not_fail_the_lease`.
+    #[test]
+    fn hold_logs_the_lease_only_after_the_print() {
+        let root = setup();
+        verbs::cmd_send(&root, Some("alpha"), "beta", "first", None).unwrap();
+        let mut out = BrokenOut {
+            took: Vec::new(),
+            refuse: |_| true,
+        };
+        assert!(hold(&root, "beta", &mut out).is_err());
+        assert!(
+            leased_lines(&root).is_empty(),
+            "a failed print logs nothing"
+        );
+
+        verbs::cmd_send(&root, Some("beta"), "alpha", "second", None).unwrap();
+        let (r, text) = hold_str(&root, "alpha");
+        r.unwrap();
+        assert!(text.contains("second"));
+        let staged = msg::list_msg_dir(&seat::seat_dir(&root, "alpha").join("draining")).unwrap();
+        assert_eq!(staged.len(), 1);
+        assert!(leased(&staged[0]));
+        let lines = leased_lines(&root);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with(&format!("leased seat=alpha id={} ", id_of(&staged[0]))),
+            "{lines:?}"
+        );
     }
 
     /// A leftover from a receive without commit (no lease) is not
