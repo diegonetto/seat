@@ -4959,3 +4959,193 @@ fn a_pass_writes_the_heartbeat_on_a_pull_board() {
         .collect();
     assert!(leftovers.is_empty(), "no temp left: {leftovers:?}");
 }
+
+/// The one `failure` rest a broken `dispatch.json` must log. Pinned
+/// here, not read from the pass, so a wording change fails the check.
+const DISPATCH_JSON_UNPARSED: &str =
+    "dispatch.json does not parse; mail stays in the inbox until the file is repaired or removed";
+
+/// The one `failure` rest when `dispatch.json` is present but cannot
+/// be read. Pinned here, not read from the pass.
+const DISPATCH_JSON_UNREADABLE: &str =
+    "dispatch.json cannot be read; mail stays in the inbox until the file is repaired or removed";
+
+fn failure_lines(log: &str) -> Vec<&str> {
+    log.lines().filter(|l| l.contains(" failure ")).collect()
+}
+
+fn alarm_lines(log: &str) -> Vec<&str> {
+    log.lines().filter(|l| l.contains(" alarm ")).collect()
+}
+
+/// A present `dispatch.json` that does not parse blocks the pass: the
+/// bytes stay `{`, the direct stays out of `archive/`, the hub journal
+/// has no `POST-MSG`, one `failure` line carries the rest, and
+/// `dispatch-alarms.json` holds `dispatch-state` for the seat.
+#[test]
+fn a_dispatch_json_that_does_not_parse_blocks_the_pass_and_keeps_the_mail() {
+    let (root, hub, mut client) = kit(&[("opus", "s1")], &["s1"]);
+    send(&root, "opus", "do not archive me");
+    mark(&hub, &only_key(&root, "opus"), "invoked");
+    let path = seat::seat_dir(&root, "opus").join("dispatch.json");
+    std::fs::write(&path, "{").unwrap();
+    assert_eq!(
+        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+        Pass::Blocked
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
+    assert_eq!(n_files(&root, "opus", "archive"), 0, "nothing archived");
+    assert_eq!(
+        n_files(&root, "opus", "inbox") + n_files(&root, "opus", "draining"),
+        1,
+        "the mail stays in inbox/ or draining/"
+    );
+    assert!(
+        !hub.journal().iter().any(|l| l.starts_with("POST-MSG")),
+        "{:?}",
+        hub.journal()
+    );
+    let log = log_text(&root);
+    let failures = failure_lines(&log);
+    assert_eq!(failures.len(), 1, "{log}");
+    assert!(failures[0].contains(DISPATCH_JSON_UNPARSED), "{log}");
+    let alarms = std::fs::read_to_string(root.join("dispatch-alarms.json")).unwrap();
+    assert!(alarms.contains("dispatch-state:opus"), "{alarms}");
+}
+
+/// The next pass over the same broken file logs `failure` again. The
+/// alarm latches once, so the log has one `alarm` line.
+#[test]
+fn a_second_pass_over_the_broken_file_logs_again_and_alarms_once() {
+    let (root, hub, mut client) = kit(&[("opus", "s1")], &["s1"]);
+    send(&root, "opus", "still broken");
+    mark(&hub, &only_key(&root, "opus"), "invoked");
+    let path = seat::seat_dir(&root, "opus").join("dispatch.json");
+    std::fs::write(&path, "{").unwrap();
+    assert_eq!(
+        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+        Pass::Blocked
+    );
+    assert_eq!(
+        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+        Pass::Blocked
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
+    let log = log_text(&root);
+    assert_eq!(failure_lines(&log).len(), 2, "{log}");
+    assert_eq!(alarm_lines(&log).len(), 1, "{log}");
+    assert!(
+        failure_lines(&log)
+            .iter()
+            .all(|l| l.contains(DISPATCH_JSON_UNPARSED)),
+        "{log}"
+    );
+    assert_eq!(log.matches("cause=dispatch-state").count(), 1, "{log}");
+}
+
+/// Removing the broken file clears `dispatch-state`. The next pass is
+/// the fresh-seat delivery: `Pass::Delivered`, the invoked direct
+/// archived, one `POST-MSG`.
+#[test]
+fn a_repaired_dispatch_json_clears_the_alarm_and_delivers() {
+    let (root, hub, mut client) = kit(&[("opus", "s1")], &["s1"]);
+    send(&root, "opus", "deliver after repair");
+    let key = only_key(&root, "opus");
+    mark(&hub, &key, "invoked");
+    let path = seat::seat_dir(&root, "opus").join("dispatch.json");
+    std::fs::write(&path, "{").unwrap();
+    assert_eq!(
+        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+        Pass::Blocked
+    );
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(
+        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+        Pass::Delivered
+    );
+    let alarms = std::fs::read_to_string(root.join("dispatch-alarms.json")).unwrap_or_default();
+    assert!(
+        !alarms.contains("dispatch-state:opus"),
+        "alarm cause is gone: {alarms}"
+    );
+    assert_eq!(n_files(&root, "opus", "archive"), 1);
+    assert_eq!(n_files(&root, "opus", "inbox"), 0);
+    assert_eq!(n_files(&root, "opus", "draining"), 0);
+    assert_eq!(n_posts(&hub.journal()), 1);
+    let log = log_text(&root);
+    assert!(log.contains("delivered seat=opus"), "{log}");
+    assert!(log.contains(&format!("key={key}")), "{log}");
+}
+
+/// A missing `dispatch.json` stays a normal pass: the default state,
+/// one invoked direct delivered and archived, no parse failure.
+#[test]
+fn a_missing_dispatch_json_is_a_normal_pass() {
+    let (root, hub, mut client) = kit(&[("opus", "s1")], &["s1"]);
+    let path = seat::seat_dir(&root, "opus").join("dispatch.json");
+    assert!(!path.exists(), "a fresh seat has no dispatch.json");
+    send(&root, "opus", "fresh seat");
+    let key = only_key(&root, "opus");
+    mark(&hub, &key, "invoked");
+    assert_eq!(
+        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+        Pass::Delivered
+    );
+    assert_eq!(n_files(&root, "opus", "archive"), 1);
+    assert_eq!(n_files(&root, "opus", "inbox"), 0);
+    assert_eq!(n_files(&root, "opus", "draining"), 0);
+    assert_eq!(n_posts(&hub.journal()), 1);
+    let log = log_text(&root);
+    assert!(log.contains("delivered seat=opus"), "{log}");
+    assert!(log.contains(&format!("key={key}")), "{log}");
+    assert!(failure_lines(&log).is_empty(), "{log}");
+    let alarms = std::fs::read_to_string(root.join("dispatch-alarms.json")).unwrap_or_default();
+    assert!(!alarms.contains("dispatch-state"), "{alarms}");
+}
+
+/// A present `dispatch.json` that cannot be read (mode 000) blocks
+/// the pass: the bytes stay, the direct stays out of `archive/`, the
+/// hub journal has no `POST-MSG`, one `failure` line says the file
+/// cannot be read, and `dispatch-alarms.json` holds `dispatch-state`
+/// for the seat. Skipped when run as root — root reads mode 000, so
+/// the read does not fail.
+#[test]
+fn an_unreadable_dispatch_json_blocks_the_pass_and_keeps_the_mail() {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root reads a mode 000 file");
+        return;
+    }
+    let (root, hub, mut client) = kit(&[("opus", "s1")], &["s1"]);
+    send(&root, "opus", "do not archive me");
+    mark(&hub, &only_key(&root, "opus"), "invoked");
+    let path = seat::seat_dir(&root, "opus").join("dispatch.json");
+    // Valid state, so a pass that fell through to `load_state` would
+    // deliver and archive the invoked direct.
+    let body = "{}";
+    std::fs::write(&path, body).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let result = dispatch::pass_seat(&root, "opus", &mut client);
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(result.unwrap(), Pass::Blocked);
+    assert_eq!(mode, 0o000, "the pass must not replace the file");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+    assert_eq!(n_files(&root, "opus", "archive"), 0, "nothing archived");
+    assert_eq!(
+        n_files(&root, "opus", "inbox") + n_files(&root, "opus", "draining"),
+        1,
+        "the mail stays in inbox/ or draining/"
+    );
+    assert!(
+        !hub.journal().iter().any(|l| l.starts_with("POST-MSG")),
+        "{:?}",
+        hub.journal()
+    );
+    let log = log_text(&root);
+    let failures = failure_lines(&log);
+    assert_eq!(failures.len(), 1, "{log}");
+    assert!(failures[0].contains(DISPATCH_JSON_UNREADABLE), "{log}");
+    let alarms = std::fs::read_to_string(root.join("dispatch-alarms.json")).unwrap();
+    assert!(alarms.contains("dispatch-state:opus"), "{alarms}");
+}

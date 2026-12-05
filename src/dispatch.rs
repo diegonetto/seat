@@ -32,6 +32,20 @@ const SCAN_EVERY: Duration = Duration::from_secs(2);
 /// The dispatcher's heartbeat at the board root: one timestamp per
 /// pass, the mail watchdog's liveness fact.
 const HEARTBEAT_FILE: &str = "dispatch-heartbeat";
+/// Latched while a present `dispatch.json` cannot be read or will not
+/// parse. A missing file is not this cause.
+const DISPATCH_STATE_CAUSE: &str = "dispatch-state";
+/// The one `failure` rest when `dispatch.json` does not parse. The
+/// alarm detail is the same string, so the log line and the alarm
+/// text match.
+const DISPATCH_JSON_UNPARSED: &str =
+    "dispatch.json does not parse; mail stays in the inbox until the file is repaired or removed";
+/// The `failure` rest when a present `dispatch.json` cannot be read
+/// (`NotFound` stays the missing-file pass). The alarm detail is the
+/// same string, so the log line and the alarm text match.
+const DISPATCH_JSON_UNREADABLE: &str =
+    "dispatch.json cannot be read; mail stays in the inbox until the file is repaired or removed";
+
 /// localIds per queued-state call (hub limit).
 pub(crate) const QUEUED_CHUNK: usize = 1000;
 
@@ -51,13 +65,43 @@ pub(crate) enum Pass {
     Blocked,
 }
 
-/// One pass of the hapi adapter for one seat: an asleep seat wakes
-/// first (`sleep::asleep_preamble`, its worker's first act), then
-/// receive under the lock, update the state, gate on the session,
-/// POST the staged items, then one queued-state round. An idle seat
-/// sleeps here too — never in `fresh_work`.
+/// One pass of the hapi adapter for one seat. A `dispatch.json` that
+/// exists and does not parse, or that is present but cannot be read,
+/// returns `Pass::Blocked` before anything else. Otherwise an asleep
+/// seat wakes first (`sleep::asleep_preamble`,
+/// its worker's first act), then receive under the lock, update the
+/// state, gate on the session, POST the staged items, then one
+/// queued-state round. An idle seat sleeps here too — never in
+/// `fresh_work`.
 pub(crate) fn pass_seat(root: &Path, seat: &str, hub: &mut Hub) -> Result<Pass> {
     let dir = seat::seat_dir(root, seat);
+    // `load_state` maps a read or parse error to the default state, and
+    // a pass on that default can archive the mail. A missing file, and
+    // a file that parses, clears the latch so the next breakage alarms
+    // again.
+    match std::fs::read(dir.join("dispatch.json")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            alarm::clear(root, Some(seat), DISPATCH_STATE_CAUSE)?;
+        }
+        Ok(bytes) => {
+            let parses = std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<DispatchState>(raw).ok())
+                .is_some();
+            if parses {
+                alarm::clear(root, Some(seat), DISPATCH_STATE_CAUSE)?;
+            } else {
+                log_line(root, "failure", seat, DISPATCH_JSON_UNPARSED);
+                alarm::fire(root, Some(seat), DISPATCH_STATE_CAUSE, DISPATCH_JSON_UNPARSED)?;
+                return Ok(Pass::Blocked);
+            }
+        }
+        Err(_) => {
+            log_line(root, "failure", seat, DISPATCH_JSON_UNREADABLE);
+            alarm::fire(root, Some(seat), DISPATCH_STATE_CAUSE, DISPATCH_JSON_UNREADABLE)?;
+            return Ok(Pass::Blocked);
+        }
+    }
     let mut state = load_state(&dir);
     // Everything an asleep seat does before the pass's awake work —
     // settle, complete, hold, or wake — lives in sleep.rs with the
