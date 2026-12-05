@@ -32,16 +32,17 @@ const SCAN_EVERY: Duration = Duration::from_secs(2);
 /// The dispatcher's heartbeat at the board root: one timestamp per
 /// pass, the mail watchdog's liveness fact.
 const HEARTBEAT_FILE: &str = "dispatch-heartbeat";
-/// Latched while a seat's `dispatch.json` cannot be read, or exists
-/// and will not parse.
+/// Latched while a present `dispatch.json` cannot be read or will not
+/// parse. A missing file is not this cause.
 const DISPATCH_STATE_CAUSE: &str = "dispatch-state";
-/// The one `failure` rest for that pass. The alarm detail is the same
-/// string, so a repair or a removal can clear the latch later.
+/// The one `failure` rest when `dispatch.json` does not parse. The
+/// alarm detail is the same string, so the log line and the alarm
+/// text match.
 const DISPATCH_JSON_UNPARSED: &str =
     "dispatch.json does not parse; mail stays in the inbox until the file is repaired or removed";
 /// The `failure` rest when a present `dispatch.json` cannot be read
 /// (`NotFound` stays the missing-file pass). The alarm detail is the
-/// same string.
+/// same string, so the log line and the alarm text match.
 const DISPATCH_JSON_UNREADABLE: &str =
     "dispatch.json cannot be read; mail stays in the inbox until the file is repaired or removed";
 
@@ -74,12 +75,10 @@ pub(crate) enum Pass {
 /// `fresh_work`.
 pub(crate) fn pass_seat(root: &Path, seat: &str, hub: &mut Hub) -> Result<Pass> {
     let dir = seat::seat_dir(root, seat);
-    // Before `load_state`: a present file that is not UTF-8, or that
-    // `serde_json` cannot read as `DispatchState`, does nothing else
-    // for this seat. A read error other than `NotFound` — the file is
-    // present but cannot be read — does the same. A missing file, and
-    // a file that parses, clears the latch (so the next breakage
-    // alarms again) and runs the pass.
+    // `load_state` maps a read or parse error to the default state, and
+    // a pass on that default can archive the mail. A missing file, and
+    // a file that parses, clears the latch so the next breakage alarms
+    // again.
     match std::fs::read(dir.join("dispatch.json")) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             alarm::clear(root, Some(seat), DISPATCH_STATE_CAUSE)?;
