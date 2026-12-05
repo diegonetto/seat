@@ -68,9 +68,8 @@ pub fn cmd_register(
         }
         return Ok(());
     }
-    // Token present, meta.json absent: the mint landed and the meta
-    // write did not. Finish the record without minting again (an
-    // existing token file is an error) and without reading meta first.
+    // Keep an existing token: minting again errors, and reading meta
+    // first is GhostSeat. Write a new record instead.
     if seat::token_path(&dir).exists() {
         seat::create(root, name)?;
         let launch_changed = cwd.is_some() || !cmd.is_empty();
@@ -106,9 +105,7 @@ pub fn cmd_register(
 /// Register's one rule, stated once: a launch field the call omitted
 /// keeps the meta's stored value; a field it passed updates it
 /// (`--cwd`, the command words after `--`, `--idle-after`,
-/// `--mail-limit`). Each of register's writes applies it — a
-/// duplicate's read-modify-write, a new seat's first meta, and the
-/// meta written when a token file has no meta.json yet.
+/// `--mail-limit`). Every register write goes through here.
 fn apply_launch_fields(
     meta: &mut seat::Meta,
     cwd: Option<String>,
