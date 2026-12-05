@@ -189,7 +189,7 @@ pub fn hold(root: &Path, seat_name: &str, out: &mut dyn Write) -> Result<()> {
         set_mtime(&staged, deadline).map_err(cannot_set)?;
         if let Err(e) = write_direct(d, out) {
             // The reader never got it: clear the deadline so the next
-            // read prints it, log no lease, stamp nothing.
+            // read prints it.
             set_mtime(&staged, before).map_err(|re| {
                 SeatError::Drain(format!(
                     "cannot clear the lease deadline on {}: {re}",
