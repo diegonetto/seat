@@ -2013,3 +2013,234 @@ fn a_payload_ring_logs_no_rung_line() {
         ],
     );
 }
+
+/// A 301, 302, 303, 307, or 308 from `webhook.url` is not a payload
+/// delivery. Each status is tried with an absolute `http` and `https`
+/// Location (`absolute_location`) whose receiver would answer 200.
+/// `ring_once` returns the status, the id is attempted and not
+/// delivered, the original URL is hit once, and the Location host
+/// accepts no connection.
+#[test]
+fn payload_redirect_is_not_a_delivery() {
+    let mut n = 0u32;
+    for status in [301_u16, 302, 303, 307, 308] {
+        for scheme in ["http", "https"] {
+            n += 1;
+            let hook = FakeWebhook::start();
+            let landed = FakeWebhook::start();
+            {
+                let mut ctl = hook.ctl.lock().unwrap();
+                ctl.status = status;
+                ctl.location = Some(absolute_location(&landed, scheme));
+            }
+            let root = kotek_board(&hook.url());
+            let id = format!("{n:08x}");
+            hq_mail(&root, "redirected", &id, "inbox", false);
+            let err =
+                webhook::ring_once(&root, "kotek-grokbot", &payload_cfg(&hook.url()), &no_sleep)
+                    .expect_err(&format!("a {status} to {scheme}:// is not a delivery"));
+            assert_eq!(
+                err,
+                format!("{id}: webhook failed after 1 attempt(s) (HTTP {status})"),
+                "{status} {scheme}"
+            );
+            assert!(
+                webhook::id_list(&kotek_dir(&root).join("webhook-attempted.json")).contains(&id),
+                "{status} {scheme}: the attempt is recorded before the send"
+            );
+            assert!(
+                !webhook::id_list(&kotek_dir(&root).join("webhook-delivered.json")).contains(&id),
+                "{status} {scheme}: a redirect is absent from the delivered set"
+            );
+            assert_eq!(
+                hook.hits().len(),
+                1,
+                "{status} {scheme}: the original URL was requested once"
+            );
+            assert_eq!(
+                landed.hits().len(),
+                0,
+                "{status} {scheme}: the Location host parsed no request"
+            );
+            assert_eq!(
+                landed.connects(),
+                0,
+                "{status} {scheme}: the Location host accepted no connection"
+            );
+        }
+    }
+}
+
+/// A redirected payload stays unread. Month-old verified hq mail
+/// (`hq_mail`, from `inbox`, in `inbox/`) on a `webhook.payload` seat
+/// whose URL answers 301 with a Location that would return 200: three
+/// due passes send one POST, the id stays out of the delivered set, the
+/// undelivered and webhook-failing alarms latch, and `drain::done`
+/// refuses the inbox file.
+#[test]
+fn redirected_payload_stays_undelivered_and_refuses_done() {
+    let hook = FakeWebhook::start();
+    let landed = FakeWebhook::start();
+    {
+        let mut ctl = hook.ctl.lock().unwrap();
+        ctl.status = 301;
+        ctl.location = Some(absolute_location(&landed, "https"));
+    }
+    let root = kotek_board(&hook.url());
+    let seat_name = "kotek-grokbot";
+    let id = "abcdef12";
+    let path = hq_mail(&root, "month old", id, "inbox", false);
+    assert!(
+        webhook::verified_hq_mail(&path, &root, seat_name).is_some(),
+        "verified hq mail from inbox, still in inbox/"
+    );
+    assert!(kotek_dir(&root).join("webhook.payload").is_file());
+    let cfg = payload_cfg(&hook.url());
+    let dir = kotek_dir(&root);
+    for n in 1..=3u32 {
+        if n > 1 {
+            rewind_deadline(&dir);
+        }
+        assert_eq!(
+            webhook::ring_pass(&root, seat_name, &cfg, hour_waits(), &no_sleep).unwrap(),
+            RingOutcome::Waiting,
+            "ring {n}: a redirect is not a successful ring"
+        );
+        assert_eq!(hook.hits().len(), 1, "ring {n}: no further POST");
+        assert_eq!(landed.hits().len(), 0, "ring {n}: Location parsed nothing");
+        assert_eq!(landed.connects(), 0, "ring {n}: Location accepted nothing");
+    }
+    assert!(
+        !webhook::id_list(&dir.join("webhook-delivered.json")).contains(&id.to_string()),
+        "the redirected id stays out of the delivered set"
+    );
+    pin_log(
+        &root,
+        &[
+            concat!(
+                "alarm seat=kotek-grokbot cause=undelivered ",
+                "an item has waited over 15 minutes undelivered"
+            ),
+            concat!(
+                "failure seat=kotek-grokbot ring attempt 1 failed: ",
+                "abcdef12: webhook failed after 1 attempt(s) (HTTP 301)"
+            ),
+            concat!(
+                "failure seat=kotek-grokbot ring attempt 2 failed: ",
+                "no POST sent: an attempted hq message is still unread"
+            ),
+            concat!(
+                "failure seat=kotek-grokbot ring attempt 3 failed: ",
+                "no POST sent: an attempted hq message is still unread"
+            ),
+            concat!(
+                "alarm seat=kotek-grokbot cause=webhook-failing ",
+                "3 rings failed in a row ",
+                "(no POST sent: an attempted hq message is still unread)"
+            ),
+        ],
+    );
+    let alarms = std::fs::read_to_string(root.join("dispatch-alarms.json")).unwrap();
+    assert!(alarms.contains("undelivered:kotek-grokbot"), "{alarms}");
+    assert!(alarms.contains("webhook-failing:kotek-grokbot"), "{alarms}");
+    let mut err = Vec::new();
+    let done_err = crate::drain::done(&root, None, &[id.to_string()], &mut err).unwrap_err();
+    assert_eq!(
+        done_err.to_string(),
+        format!("done: id {id} is unread in {seat_name}/inbox; read it first")
+    );
+    assert!(path.is_file(), "the file stays in inbox/");
+}
+
+/// A redirect is not a successful signal ring. The same five statuses
+/// and both Location schemes: the first `ring_pass` is the `post` error
+/// after 3 hits on the original URL, the Location host is not contacted,
+/// and the log is one `failure` line and no `rung`. Three due passes on
+/// 301 each log that same `post` text, then latch `webhook-failing`.
+/// The mail is `fresh_mail`, so `undelivered` stays quiet.
+#[test]
+fn signal_redirect_is_not_a_successful_ring() {
+    let seat_name = "kotek-grokbot";
+    for status in [301_u16, 302, 303, 307, 308] {
+        for scheme in ["http", "https"] {
+            let hook = FakeWebhook::start();
+            let landed = FakeWebhook::start();
+            {
+                let mut ctl = hook.ctl.lock().unwrap();
+                ctl.status = status;
+                ctl.location = Some(absolute_location(&landed, scheme));
+            }
+            let root = signal_board(&hook.url());
+            fresh_mail(&root, "sigred01");
+            let cfg = WebhookConfig::mem(hook.url(), KEY.into(), None, false, None);
+            assert_eq!(
+                webhook::ring_pass(&root, seat_name, &cfg, hour_waits(), &no_sleep).unwrap(),
+                RingOutcome::Waiting,
+                "{status} {scheme}: ring_once's error is not a successful ring"
+            );
+            assert_eq!(
+                load_state(&kotek_dir(&root)).ring.unwrap().failures,
+                1,
+                "{status} {scheme}: the pass took the Err arm"
+            );
+            assert_eq!(
+                hook.hits().len(),
+                3,
+                "{status} {scheme}: three attempts, each to the original URL"
+            );
+            assert_eq!(landed.hits().len(), 0, "{status} {scheme}");
+            assert_eq!(landed.connects(), 0, "{status} {scheme}");
+            let line = format!(
+                "failure seat={seat_name} ring attempt 1 failed: webhook failed after 3 attempt(s) (HTTP {status})"
+            );
+            pin_log(&root, &[&line]);
+        }
+    }
+
+    let hook = FakeWebhook::start();
+    let landed = FakeWebhook::start();
+    {
+        let mut ctl = hook.ctl.lock().unwrap();
+        ctl.status = 301;
+        ctl.location = Some(absolute_location(&landed, "https"));
+    }
+    let root = signal_board(&hook.url());
+    let dir = kotek_dir(&root);
+    fresh_mail(&root, "sig301aa");
+    let cfg = WebhookConfig::mem(hook.url(), KEY.into(), None, false, None);
+    let detail = "webhook failed after 3 attempt(s) (HTTP 301)";
+    for n in 1..=3u32 {
+        if n > 1 {
+            rewind_deadline(&dir);
+        }
+        assert_eq!(
+            webhook::ring_pass(&root, seat_name, &cfg, hour_waits(), &no_sleep).unwrap(),
+            RingOutcome::Waiting,
+            "ring {n}"
+        );
+        assert_eq!(
+            hook.hits().len(),
+            3 * n as usize,
+            "ring {n}: 3 attempts per pass, still the original URL"
+        );
+        assert_eq!(landed.hits().len(), 0, "ring {n}");
+        assert_eq!(landed.connects(), 0, "ring {n}");
+    }
+    let lines = [
+        format!("failure seat={seat_name} ring attempt 1 failed: {detail}"),
+        format!("failure seat={seat_name} ring attempt 2 failed: {detail}"),
+        format!("failure seat={seat_name} ring attempt 3 failed: {detail}"),
+        format!("alarm seat={seat_name} cause=webhook-failing 3 rings failed in a row ({detail})"),
+    ];
+    let expected: Vec<&str> = lines.iter().map(String::as_str).collect();
+    pin_log(&root, &expected);
+    let alarms = std::fs::read_to_string(root.join("dispatch-alarms.json")).unwrap();
+    assert!(
+        alarms.contains(&format!("webhook-failing:{seat_name}")),
+        "{alarms}"
+    );
+    assert!(
+        !alarms.contains("undelivered:"),
+        "fresh signal mail must not latch undelivered: {alarms}"
+    );
+}
