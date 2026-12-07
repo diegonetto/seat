@@ -85,13 +85,20 @@ pub struct Received {
     pub bad_marks: Vec<String>,
     /// Something unreadable was quarantined (no claimed sender to name).
     pub unreadable: bool,
+    /// Files left in `draining/` because this pass could not read them
+    /// (the message file, or the sender token): the file name, then the
+    /// error text. Format and auth failures are not these — they are
+    /// quarantined above. `receive` does not archive this list.
+    pub stuck: Vec<(String, String)>,
 }
 
-/// The `seat read` verb. Lock, receive, print, commit, unlock. Output, exit
-/// codes, quarantine behaviour and stderr wording are unchanged: good
-/// mail is archived and `last_drained` is stamped exactly as before
-/// even when `receive` recorded failures — then the command exits
-/// nonzero, so a bad message never wedges the next read.
+/// The `seat read` verb. Lock, receive, print, commit, unlock. Good
+/// mail is archived and `last_drained` is stamped even when `receive`
+/// recorded failures — then the command exits nonzero, so a bad
+/// message never wedges the next read. A format or auth failure is
+/// still quarantined and named as before. A file that cannot be read
+/// stays in `draining/`; after the rest is printed and committed the
+/// command exits 1 with one line per such file.
 pub fn drain(root: &Path, seat_name: &str, out: &mut dyn Write) -> Result<()> {
     board::ensure_board(root)?;
     let dir = seat::seat_dir(root, seat_name);
@@ -109,7 +116,7 @@ pub fn drain(root: &Path, seat_name: &str, out: &mut dyn Write) -> Result<()> {
 
     commit(root, seat_name, &received)?;
 
-    report_failures(&received)
+    report_failures(seat_name, &received)
 }
 
 /// Print one delivered message the way `drain` and `hold` do: mail
@@ -126,20 +133,41 @@ fn write_direct(d: &ReceivedDirect, out: &mut dyn Write) -> std::io::Result<()> 
     write!(out, "{}", dstate::direct_text(d))
 }
 
+/// One stderr line for a file this pass could not read. `SeatError::Drain`
+/// already supplies the leading `read: `; further lines carry their own.
+fn stuck_line(seat_name: &str, file: &str, err: &str) -> String {
+    format!("{seat_name}/draining/{file} could not be read ({err}); left for the next read")
+}
+
 /// Report `receive`'s failures the way every drain verb does: the
 /// first bad mark is the named error, an unreadable quarantine is its
-/// own, and good mail has already been handled.
-fn report_failures(received: &Received) -> Result<()> {
+/// own, and a file that could not be read is one line per file. Good
+/// mail has already been handled.
+fn report_failures(seat_name: &str, received: &Received) -> Result<()> {
+    let stuck: Vec<String> = received
+        .stuck
+        .iter()
+        .map(|(file, err)| stuck_line(seat_name, file, err))
+        .collect();
     if !received.bad_marks.is_empty() {
         // The error names the first sender. Name any further ones here so
         // the process prints each claimed from once.
         for from in &received.bad_marks[1..] {
             eprintln!("read: message from '{from}' failed mark verification; not delivered");
         }
+        for line in &stuck {
+            eprintln!("read: {line}");
+        }
         return Err(SeatError::BadMark(received.bad_marks[0].clone()));
     }
     if received.unreadable {
+        for line in &stuck {
+            eprintln!("read: {line}");
+        }
         return Err(SeatError::Unreadable);
+    }
+    if !stuck.is_empty() {
+        return Err(SeatError::Drain(stuck.join("\nread: ")));
     }
     Ok(())
 }
@@ -212,7 +240,7 @@ pub fn hold(root: &Path, seat_name: &str, out: &mut dyn Write) -> Result<()> {
         meta.last_drained = Some(seat::now_ts());
     })?;
 
-    report_failures(&received)
+    report_failures(seat_name, &received)
 }
 
 /// The `done` verb (`seat done <ID>...`, and `read --seat X --done
@@ -482,11 +510,14 @@ fn stamp_last_drained(dir: &Path) -> Option<String> {
 /// Stage and verify everything the seat owes one delivery pass. The
 /// caller holds the seat's drain lock (this function takes no lock
 /// itself). Inbox mail moves to `draining/` first (leftovers from a
-/// crashed drain ride along), then each staged message is checked
-/// exactly as `drain` always has: the sender name, the sender's token,
-/// the HMAC, the destination. What fails is quarantined — never
-/// delivered. A leased file (`read --lease` still inside its lease) is
-/// skipped whole: not printed, not quarantined, not committed.
+/// crashed drain ride along), then each staged message is checked:
+/// the sender name, the sender's token, the HMAC, the destination. A
+/// format or auth failure is quarantined — never delivered. A file or
+/// sender token that cannot be read (`SeatError::Io`, other than a
+/// non-UTF-8 token) stays in `draining/`, is named on `stuck`, and
+/// does not end the pass. A leased file (`read --lease` still inside
+/// its lease) is skipped whole, before that check: not printed, not
+/// quarantined, not committed, and not stuck.
 pub fn receive(root: &Path, seat_name: &str) -> Result<Received> {
     board::ensure_board(root)?;
     let dir = seat::seat_dir(root, seat_name);
@@ -516,17 +547,20 @@ pub fn receive(root: &Path, seat_name: &str) -> Result<Received> {
             continue;
         }
         match check_direct(root, seat_name, &p) {
-            Ok(mut item) => {
+            Ok(Ok(mut item)) => {
                 item.redelivery = redeliveries.contains(&item.file_name);
                 received.directs.push(item);
             }
-            Err(failure) => {
+            Ok(Err(failure)) => {
                 quarantine(root, seat_name, &p)?;
                 match failure {
                     DirectFailure::BadMark(from) => received.bad_marks.push(from),
                     DirectFailure::Unreadable => received.unreadable = true,
                 }
             }
+            // One unreadable file does not end the pass, and it is not
+            // quarantined: it stays in `draining/` for the next read.
+            Err(e) => received.stuck.push((file_name_of(&p), e.to_string())),
         }
     }
 
@@ -559,42 +593,58 @@ enum DirectFailure {
 /// Verify one staged direct message against its claimed sender, the
 /// same checks `drain` has always run. Nothing is printed and nothing
 /// is archived here.
+///
+/// The outer `Err` is `SeatError::Io` from reading the message file or
+/// the sender token: the caller leaves that file in `draining/`. A
+/// token that is not UTF-8 (`ErrorKind::InvalidData`) and a missing
+/// token stay bad marks. Format and auth failures are the inner `Err`.
 fn check_direct(
     root: &Path,
     seat_name: &str,
     path: &Path,
-) -> std::result::Result<ReceivedDirect, DirectFailure> {
+) -> Result<std::result::Result<ReceivedDirect, DirectFailure>> {
     let (header, body) = match msg::read_msg(path) {
         Ok(x) => x,
+        Err(SeatError::Io(e)) => return Err(SeatError::Io(e)),
         Err(_) => {
             // A body byte that is not UTF-8 fails before the mark is
             // checked. The header still names who claimed to send it.
-            return Err(match claimed_from(path) {
+            return Ok(Err(match claimed_from(path) {
                 Some(from) => DirectFailure::BadMark(from),
                 None => DirectFailure::Unreadable,
-            });
+            }));
         }
     };
     // header.from is untrusted input that becomes a path component
     // (seats/<from>/token): reject anything that is not a valid name
     // before touching the filesystem with it.
     if board::valid_name(&header.from).is_err() {
-        return Err(DirectFailure::BadMark(header.from.clone()));
+        return Ok(Err(DirectFailure::BadMark(header.from.clone())));
     }
-    let verified = match crate::verbs::sender_token(root, &header.from) {
-        Ok(token) => msg::verify_msg(path, &token).unwrap_or(false),
-        Err(_) => false,
+    let token = match crate::verbs::sender_token(root, &header.from) {
+        Ok(token) => token,
+        // `read_to_string` reports a non-UTF-8 token as InvalidData.
+        // A missing token is `GhostSeat`, not `Io`. Both stay bad marks.
+        Err(SeatError::Io(io)) if io.kind() == std::io::ErrorKind::InvalidData => {
+            return Ok(Err(DirectFailure::BadMark(header.from.clone())));
+        }
+        Err(SeatError::Io(io)) => return Err(SeatError::Io(io)),
+        Err(_) => return Ok(Err(DirectFailure::BadMark(header.from.clone()))),
     };
+    // The bytes already read. A second file read would turn a file
+    // that became unreadable between the two into a different failure.
+    let verified = msg::verify_hmac(&token, &header, body.as_bytes(), header.session.as_deref())
+        .unwrap_or(false);
     if header.dest != seat_name || !verified {
-        return Err(DirectFailure::BadMark(header.from.clone()));
+        return Ok(Err(DirectFailure::BadMark(header.from.clone())));
     }
-    Ok(ReceivedDirect {
+    Ok(Ok(ReceivedDirect {
         file_name: file_name_of(path),
         header,
         body,
         // Set by `receive` when the file was staged before this pass.
         redelivery: false,
-    })
+    }))
 }
 
 fn file_name_of(path: &Path) -> String {
@@ -2136,5 +2186,182 @@ mod tests {
             format!("[redelivery] check whether you already did this; if so, only run: seat done {old_id}"),
             "the line names the expired message's id: {text}"
         );
+    }
+
+    /// Root reads through mode 000, so a chmod test cannot fail the read.
+    fn skip_mode_000() -> bool {
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("skipped: root reads a mode 000 file");
+            true
+        } else {
+            false
+        }
+    }
+
+    fn register_gamma(root: &Path) {
+        verbs::cmd_register(root, "gamma", "sb", None, None, Vec::new(), None, None).unwrap();
+    }
+
+    /// chmod 000 on alpha's token: gamma's mail is delivered, alpha's
+    /// stays in `draining/`, nothing is quarantined, and `stuck` names
+    /// alpha's file. After chmod 600 the next receive delivers it. On
+    /// main alpha's mail is quarantined.
+    #[test]
+    fn unreadable_sender_token_skips_that_mail_and_delivers_the_rest() {
+        use std::os::unix::fs::PermissionsExt;
+        if skip_mode_000() {
+            return;
+        }
+        let root = setup();
+        register_gamma(&root);
+        verbs::cmd_send(&root, Some("alpha"), "beta", "from alpha", None).unwrap();
+        verbs::cmd_send(&root, Some("gamma"), "beta", "from gamma", None).unwrap();
+        let token = seat::token_path(&seat::seat_dir(&root, "alpha"));
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let received = receive(&root, "beta").unwrap();
+        assert_eq!(received.directs.len(), 1, "gamma is delivered");
+        assert_eq!(received.directs[0].body, "from gamma");
+        assert!(received.bad_marks.is_empty());
+        assert!(!received.unreadable);
+        assert_eq!(received.stuck.len(), 1);
+        let (file, err) = &received.stuck[0];
+        assert!(err.contains("io error:"), "{err}");
+        let beta = seat::seat_dir(&root, "beta");
+        let stuck_path = beta.join("draining").join(file);
+        assert!(stuck_path.is_file(), "alpha's file stays in draining/");
+        assert!(!leased(&stuck_path), "a stuck file is not leased");
+        let (header, body) = msg::read_msg(&stuck_path).unwrap();
+        assert_eq!(header.from, "alpha");
+        assert_eq!(body, "from alpha");
+        assert!(msg::list_msg_dir(&beta.join("quarantine")).unwrap().is_empty());
+        assert_eq!(msg::list_msg_dir(&beta.join("draining")).unwrap().len(), 2);
+
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let again = receive(&root, "beta").unwrap();
+        assert!(again.stuck.is_empty(), "{:?}", again.stuck);
+        assert!(again.bad_marks.is_empty());
+        assert!(
+            again.directs.iter().any(|d| d.body == "from alpha"),
+            "the next receive delivers alpha's mail"
+        );
+        assert!(msg::list_msg_dir(&beta.join("quarantine")).unwrap().is_empty());
+    }
+
+    /// The same shape with chmod 000 on one staged `.msg`. On main that
+    /// file is quarantined.
+    #[test]
+    fn unreadable_msg_file_skips_that_file_and_delivers_the_rest() {
+        use std::os::unix::fs::PermissionsExt;
+        if skip_mode_000() {
+            return;
+        }
+        let root = setup();
+        register_gamma(&root);
+        verbs::cmd_send(&root, Some("alpha"), "beta", "from alpha", None).unwrap();
+        verbs::cmd_send(&root, Some("gamma"), "beta", "from gamma", None).unwrap();
+        let beta = seat::seat_dir(&root, "beta");
+        let draining = beta.join("draining");
+        std::fs::create_dir_all(&draining).unwrap();
+        for p in msg::list_msg_dir(&beta.join("inbox")).unwrap() {
+            std::fs::rename(&p, draining.join(p.file_name().unwrap())).unwrap();
+        }
+        let mut alpha_name = String::new();
+        for p in msg::list_msg_dir(&draining).unwrap() {
+            let (header, _) = msg::read_msg(&p).unwrap();
+            if header.from == "alpha" {
+                alpha_name = file_name_of(&p);
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
+            }
+        }
+        assert!(!alpha_name.is_empty(), "alpha's staged file");
+
+        let received = receive(&root, "beta").unwrap();
+        assert_eq!(received.directs.len(), 1);
+        assert_eq!(received.directs[0].body, "from gamma");
+        assert!(received.bad_marks.is_empty());
+        assert!(!received.unreadable);
+        assert_eq!(received.stuck.len(), 1);
+        assert_eq!(received.stuck[0].0, alpha_name);
+        assert!(received.stuck[0].1.contains("io error:"), "{}", received.stuck[0].1);
+        let stuck_path = draining.join(&alpha_name);
+        assert!(stuck_path.is_file(), "the unreadable file stays in draining/");
+        assert!(!leased(&stuck_path));
+        assert!(msg::list_msg_dir(&beta.join("quarantine")).unwrap().is_empty());
+
+        std::fs::set_permissions(&stuck_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let again = receive(&root, "beta").unwrap();
+        assert!(again.stuck.is_empty(), "{:?}", again.stuck);
+        assert!(
+            again.directs.iter().any(|d| d.body == "from alpha"),
+            "the next receive delivers the file"
+        );
+        assert!(msg::list_msg_dir(&beta.join("quarantine")).unwrap().is_empty());
+    }
+
+    /// A dangling symlink and a directory whose name ends in `.msg`,
+    /// planted in `draining/` beside one valid message, do not block
+    /// the seat. On main both are quarantined.
+    #[test]
+    fn a_dangling_symlink_and_a_directory_named_like_mail_do_not_block_the_seat() {
+        let root = setup();
+        verbs::cmd_send(&root, Some("alpha"), "beta", "valid body", None).unwrap();
+        let beta = seat::seat_dir(&root, "beta");
+        let draining = beta.join("draining");
+        std::fs::create_dir_all(&draining).unwrap();
+        let link = "20260101T000000.000000-dangling.msg";
+        let dirname = "20260101T000000.000001-notmail1.msg";
+        std::os::unix::fs::symlink("missing-target", draining.join(link)).unwrap();
+        std::fs::create_dir(draining.join(dirname)).unwrap();
+
+        // The field, before the delivering pass commits.
+        let received = receive(&root, "beta").unwrap();
+        assert_eq!(received.directs.len(), 1);
+        assert_eq!(received.directs[0].body, "valid body");
+        assert!(received.bad_marks.is_empty());
+        assert!(!received.unreadable);
+        let stuck_names: Vec<&str> = received.stuck.iter().map(|(f, _)| f.as_str()).collect();
+        assert!(stuck_names.contains(&link), "{stuck_names:?}");
+        assert!(stuck_names.contains(&dirname), "{stuck_names:?}");
+        assert_eq!(received.stuck.len(), 2);
+        assert!(msg::list_msg_dir(&beta.join("quarantine")).unwrap().is_empty());
+
+        // The same classification, driven through `drain` so the commit
+        // runs: the valid message is archived and both planted entries
+        // are named and left in `draining/`.
+        let (r, text) = drain_str(&root, "beta");
+        assert!(text.contains("valid body"), "{text}");
+        let err = r.unwrap_err().to_string();
+        assert!(err.contains(&format!("beta/draining/{link}")), "{err}");
+        assert!(err.contains(&format!("beta/draining/{dirname}")), "{err}");
+        assert_eq!(err.matches("could not be read").count(), 2, "{err}");
+        assert!(draining.join(link).symlink_metadata().is_ok());
+        assert!(draining.join(dirname).is_dir());
+        assert!(msg::list_msg_dir(&beta.join("quarantine")).unwrap().is_empty());
+        assert_eq!(msg::list_msg_dir(&beta.join("archive")).unwrap().len(), 1);
+        assert_eq!(msg::list_msg_dir(&draining).unwrap().len(), 2);
+    }
+
+    /// A non-UTF-8 token is a bad mark, not a stuck file. Passes on
+    /// main by design: every token error there is a bad mark.
+    #[test]
+    fn non_utf8_sender_token_is_quarantined_as_bad_mark() {
+        let root = setup();
+        verbs::cmd_send(&root, Some("alpha"), "beta", "from alpha", None).unwrap();
+        let token = seat::token_path(&seat::seat_dir(&root, "alpha"));
+        std::fs::write(&token, b"\xff\xfe not utf8").unwrap();
+
+        let (r, text) = drain_str(&root, "beta");
+        let err = r.unwrap_err();
+        assert!(
+            matches!(err, SeatError::BadMark(ref f) if f == "alpha"),
+            "{err}"
+        );
+        assert!(!text.contains("from alpha"), "{text}");
+        assert!(!err.to_string().contains("could not be read"), "{err}");
+        let beta = seat::seat_dir(&root, "beta");
+        assert_eq!(msg::list_msg_dir(&beta.join("quarantine")).unwrap().len(), 1);
+        assert!(msg::list_msg_dir(&beta.join("draining")).unwrap().is_empty());
+        assert!(msg::list_msg_dir(&beta.join("archive")).unwrap().is_empty());
     }
 }

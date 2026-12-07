@@ -266,6 +266,10 @@ pub fn read_msg(path: &Path) -> Result<(Header, String)> {
 /// Read a message and verify its MAC with the sender's token. The
 /// header's optional `session` field (absent on old messages) is fed
 /// to the MAC inside the id slot when present.
+///
+/// Test-only: nothing outside the suite calls it, and a binary crate
+/// warns on a `pub` function the build itself does not use.
+#[cfg(test)]
 pub fn verify_msg(path: &Path, sender_token: &str) -> Result<bool> {
     let (header, body) = read_msg(path)?;
     verify_hmac(

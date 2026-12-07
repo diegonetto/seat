@@ -5149,3 +5149,438 @@ fn an_unreadable_dispatch_json_blocks_the_pass_and_keeps_the_mail() {
     let alarms = std::fs::read_to_string(root.join("dispatch-alarms.json")).unwrap();
     assert!(alarms.contains("dispatch-state:opus"), "{alarms}");
 }
+
+/// Root reads through mode 000, so a chmod test cannot fail the read.
+fn skip_mode_000() -> bool {
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root reads a mode 000 file");
+        true
+    } else {
+        false
+    }
+}
+
+/// One good file and one mode-000 file whose item is already `Staged`.
+/// The hub reports both keys invoked. The good file is archived; the
+/// stuck key is not posted, not logged `delivered`, and stays
+/// `Staged`. Set that item to `Posted` and report it absent: still not
+/// posted, and the phase stays `Posted`. On main the mode-000 file is
+/// quarantined and its key is dropped.
+#[test]
+fn stuck_inflight_key_is_kept_unposted_and_not_marked_done() {
+    use std::os::unix::fs::PermissionsExt;
+    if skip_mode_000() {
+        return;
+    }
+    let (root, hub, mut client) = kit(&[("opus", "s1")], &["s1"]);
+    send(&root, "opus", "good mail");
+    let good_key = only_key(&root, "opus");
+    let dir = seat::seat_dir(&root, "opus");
+    let stuck_name = format!("{}-stuck00a.msg", msg::now_ts());
+    let draining = dir.join("draining");
+    std::fs::create_dir_all(&draining).unwrap();
+    let stuck_path = draining.join(&stuck_name);
+    std::fs::write(&stuck_path, b"unreadable").unwrap();
+    std::fs::set_permissions(&stuck_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let stuck_key = dstate::direct_key("opus", &stuck_name);
+    let mut state = dstate::DispatchState::default();
+    state.session = Some("s1".into());
+    state.items.insert(
+        stuck_key.clone(),
+        dstate::ItemState {
+            phase: dstate::Phase::Staged,
+            accepted_at: None,
+            working_at: None,
+        },
+    );
+    dstate::store_state(&dir, &state).unwrap();
+    mark(&hub, &good_key, "invoked");
+    mark(&hub, &stuck_key, "invoked");
+
+    assert_eq!(
+        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+        Pass::Waiting
+    );
+    assert_eq!(n_files(&root, "opus", "archive"), 1);
+    assert_eq!(n_files(&root, "opus", "draining"), 1);
+    assert!(stuck_path.exists(), "the stuck file stays in draining/");
+    assert!(!drain::leased(&stuck_path), "a stuck file is not leased");
+    assert_eq!(n_files(&root, "opus", "quarantine"), 0);
+    let journal = hub.journal();
+    assert!(
+        journal
+            .iter()
+            .any(|l| l.contains(&format!("POST-MSG s1 {good_key}"))),
+        "{journal:?}"
+    );
+    assert!(
+        !journal.iter().any(|l| l.contains(&stuck_key)),
+        "the stuck key is not posted: {journal:?}"
+    );
+    let log = log_text(&root);
+    assert_eq!(log.matches("stuck seat=opus").count(), 1, "{log}");
+    assert!(
+        log.contains(&format!("stuck seat=opus file={stuck_name}")),
+        "{log}"
+    );
+    assert!(
+        log.lines()
+            .any(|l| l.contains("delivered seat=opus") && l.contains(&good_key)),
+        "{log}"
+    );
+    assert!(
+        !log.lines()
+            .any(|l| l.contains("delivered seat=opus") && l.contains(&stuck_key)),
+        "the stuck key is not logged delivered: {log}"
+    );
+    let state = dstate::load_state(&dir);
+    assert_eq!(state.items[&stuck_key].phase, dstate::Phase::Staged);
+    assert_eq!(state.items[&good_key].phase, dstate::Phase::Done);
+
+    // Absent, already Posted: still not posted, phase stays Posted.
+    let mut state = dstate::load_state(&dir);
+    state.items.get_mut(&stuck_key).unwrap().phase = dstate::Phase::Posted;
+    dstate::store_state(&dir, &state).unwrap();
+    hub.ctl.lock().unwrap().marks.remove(&stuck_key);
+    let posts = n_posts(&hub.journal());
+    assert_eq!(
+        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+        Pass::Waiting
+    );
+    assert_eq!(n_posts(&hub.journal()), posts, "still not posted");
+    assert!(
+        !hub.journal().iter().any(|l| l.contains(&stuck_key)),
+        "{:?}",
+        hub.journal()
+    );
+    assert_eq!(
+        dstate::load_state(&dir).items[&stuck_key].phase,
+        dstate::Phase::Posted
+    );
+    assert!(stuck_path.exists(), "still in draining/");
+    assert_eq!(n_files(&root, "opus", "quarantine"), 0);
+}
+
+/// An old mode-000 file already `Posted` (file-name `ts` before the
+/// undelivered cutoff), on an active session, and the hub reports that
+/// key invoked: the stuck line is logged, the file is renamed into
+/// `archive/` without being read, and the key is `Done`. The same with
+/// the item already `Working` and the session reporting `thinking:
+/// true`, so `undelivered_hapi` leaves the phase `Working` until
+/// `commit_invoked`. On main the mode-000 file is quarantined and its
+/// key is dropped.
+#[test]
+fn invoked_posted_or_working_stuck_file_is_renamed_to_archive_and_marked_done() {
+    use std::os::unix::fs::PermissionsExt;
+    if skip_mode_000() {
+        return;
+    }
+    let (root, hub, mut client) = kit(&[("opus", "s1")], &["s1"]);
+    let dir = seat::seat_dir(&root, "opus");
+    let plant = |name: &str, phase: dstate::Phase| {
+        let draining = dir.join("draining");
+        std::fs::create_dir_all(&draining).unwrap();
+        let path = draining.join(name);
+        std::fs::write(&path, b"unreadable").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let key = dstate::direct_key("opus", name);
+        let mut state = dstate::DispatchState::default();
+        state.session = Some("s1".into());
+        state.items.insert(
+            key.clone(),
+            dstate::ItemState {
+                phase,
+                accepted_at: Some(seat::now_ts()),
+                working_at: None,
+            },
+        );
+        dstate::store_state(&dir, &state).unwrap();
+        key
+    };
+    let posted = "20260101T000000.000000-deadbeef.msg";
+    let key = plant(posted, dstate::Phase::Posted);
+    mark(&hub, &key, "invoked");
+    assert_eq!(
+        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+        Pass::Delivered
+    );
+    let log = log_text(&root);
+    assert!(
+        log.contains(&format!("stuck seat=opus file={posted}")),
+        "{log}"
+    );
+    assert!(!log.contains("cause=undelivered"), "{log}");
+    assert!(!dir.join("draining").join(posted).exists());
+    assert!(dir.join("archive").join(posted).exists());
+    assert_eq!(n_files(&root, "opus", "quarantine"), 0);
+    assert_eq!(
+        dstate::load_state(&dir).items[&key].phase,
+        dstate::Phase::Done
+    );
+    assert!(
+        !hub.journal().iter().any(|l| l.starts_with("POST-MSG")),
+        "archived without a post: {:?}",
+        hub.journal()
+    );
+
+    // Already Working, and the session is thinking, so the phase stays
+    // Working until commit_invoked archives the unread file.
+    hub.ctl.lock().unwrap().get_bodies.insert(
+        "s1".into(),
+        r#"{"session":{"active":true,"thinking":true,"thinkingAt":60000}}"#.into(),
+    );
+    let working = "20260101T000000.000000-cafebabe.msg";
+    let key = plant(working, dstate::Phase::Working);
+    mark(&hub, &key, "invoked");
+    let posts = n_posts(&hub.journal());
+    assert_eq!(
+        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+        Pass::Delivered
+    );
+    let log = log_text(&root);
+    assert!(
+        log.contains(&format!("stuck seat=opus file={working}")),
+        "{log}"
+    );
+    assert_eq!(log.matches("cause=undelivered").count(), 0, "{log}");
+    assert!(!dir.join("draining").join(working).exists());
+    assert!(dir.join("archive").join(working).exists());
+    assert!(dir.join("archive").join(posted).exists());
+    assert_eq!(n_files(&root, "opus", "quarantine"), 0);
+    assert_eq!(n_files(&root, "opus", "draining"), 0);
+    assert_eq!(
+        dstate::load_state(&dir).items[&key].phase,
+        dstate::Phase::Done
+    );
+    assert_eq!(n_posts(&hub.journal()), posts, "still not posted");
+}
+
+/// `dispatch.log` lines whose kind is `stuck` or `unstuck`, in order.
+/// The kind is the second word: `unstuck` contains the substring
+/// `stuck`, so a substring count cannot separate them.
+fn stuck_log_kinds(root: &Path) -> Vec<String> {
+    log_text(root)
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let _ts = parts.next()?;
+            let kind = parts.next()?;
+            matches!(kind, "stuck" | "unstuck").then(|| kind.to_string())
+        })
+        .collect()
+}
+
+/// One mode-000 `.msg` in `draining/`, named with a fresh timestamp so
+/// the undelivered alarm does not also fire. No in-flight key is
+/// inserted: the pass stays Idle.
+fn plant_mode_000(dir: &Path, name: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let draining = dir.join("draining");
+    std::fs::create_dir_all(&draining).unwrap();
+    let path = draining.join(name);
+    std::fs::write(&path, b"unreadable").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    path
+}
+
+/// One mode-000 file and no in-flight key, on an active bound seat.
+/// Five passes, each a fresh `pass_seat` (the scan starts a worker,
+/// the worker exits Idle, the next scan loads `dispatch.json`). The
+/// log holds one `stuck` line. On the base each pass logs it: five.
+#[test]
+fn a_stuck_file_on_an_idle_seat_is_logged_once_across_passes() {
+    if skip_mode_000() {
+        return;
+    }
+    let (root, _hub, mut client) = kit(&[("opus", "s1")], &["s1"]);
+    let dir = seat::seat_dir(&root, "opus");
+    let name = format!("{}-stuck00a.msg", msg::now_ts());
+    let stuck_path = plant_mode_000(&dir, &name);
+
+    let mut remembered: Option<dstate::StuckLogged> = None;
+    for n in 1..=5 {
+        assert_eq!(
+            dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+            Pass::Idle,
+            "pass {n}"
+        );
+        // The scan's next worker loads dispatch.json. It does not keep
+        // the previous pass's memory.
+        let reloaded = dstate::load_state(&dir);
+        let pair = reloaded
+            .stuck_logged
+            .iter()
+            .next()
+            .cloned()
+            .unwrap_or_else(|| panic!("pass {n} did not leave the pair on disk"));
+        assert_eq!(pair.file, name, "pass {n}");
+        assert!(pair.error.contains("io error:"), "pass {n}: {}", pair.error);
+        match &remembered {
+            None => remembered = Some(pair),
+            Some(first) => assert_eq!(&pair, first, "pass {n} rewrote the pair"),
+        }
+    }
+    assert!(stuck_path.exists(), "the file stays in draining/");
+    assert_eq!(n_files(&root, "opus", "draining"), 1);
+    assert_eq!(
+        stuck_log_kinds(&root),
+        vec!["stuck".to_string()],
+        "one stuck line across five passes: {}",
+        log_text(&root)
+    );
+    assert_eq!(
+        log_text(&root).lines().count(),
+        1,
+        "the idle passes log nothing else: {}",
+        log_text(&root)
+    );
+}
+
+/// Stuck for two passes, then made readable and delivered, then a new
+/// unreadable file. The stuck and unstuck lines are one `stuck`, one
+/// `unstuck`, one `stuck`. The delivering pass also writes `delivered`;
+/// that line is not one of the three. On the base there is no `unstuck`
+/// line and the second pass logs `stuck` again.
+#[test]
+fn a_stuck_file_that_recovers_logs_unstuck_and_a_second_failure_logs_again() {
+    use std::os::unix::fs::PermissionsExt;
+    if skip_mode_000() {
+        return;
+    }
+    let (root, hub, mut client) = kit(&[("opus", "s1")], &["s1"]);
+    send(&root, "opus", "will stick");
+    let dir = seat::seat_dir(&root, "opus");
+    let inbox = msg::list_msg_dir(&dir.join("inbox")).unwrap();
+    assert_eq!(inbox.len(), 1);
+    let name = inbox[0].file_name().unwrap().to_str().unwrap().to_string();
+    let key = dstate::direct_key("opus", &name);
+    let draining = dir.join("draining");
+    std::fs::create_dir_all(&draining).unwrap();
+    let stuck_path = draining.join(&name);
+    std::fs::rename(&inbox[0], &stuck_path).unwrap();
+    std::fs::set_permissions(&stuck_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    for n in 1..=2 {
+        assert_eq!(
+            dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+            Pass::Idle,
+            "stuck pass {n}"
+        );
+    }
+    assert_eq!(stuck_log_kinds(&root), vec!["stuck".to_string()]);
+
+    std::fs::set_permissions(&stuck_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    mark(&hub, &key, "invoked");
+    assert_eq!(
+        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+        Pass::Delivered,
+        "the recovered file is delivered"
+    );
+    assert!(dir.join("archive").join(&name).exists(), "archived");
+    assert!(
+        dstate::load_state(&dir).stuck_logged.is_empty(),
+        "the cleared pair is dropped on disk"
+    );
+
+    let again = format!("{}-stuck00b.msg", msg::now_ts());
+    plant_mode_000(&dir, &again);
+    assert_eq!(
+        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+        Pass::Idle
+    );
+
+    let log = log_text(&root);
+    assert_eq!(
+        stuck_log_kinds(&root),
+        vec![
+            "stuck".to_string(),
+            "unstuck".to_string(),
+            "stuck".to_string()
+        ],
+        "{log}"
+    );
+    let kinds: Vec<&str> = log
+        .lines()
+        .filter(|line| {
+            let kind = line.split_whitespace().nth(1);
+            matches!(kind, Some("stuck") | Some("unstuck"))
+        })
+        .collect();
+    assert!(
+        kinds[0].contains(&format!("file={name}"))
+            && kinds[0].split_whitespace().nth(1) == Some("stuck"),
+        "{log}"
+    );
+    assert!(
+        kinds[1].contains(&format!("file={name}"))
+            && kinds[1].split_whitespace().nth(1) == Some("unstuck"),
+        "{log}"
+    );
+    assert!(
+        kinds[2].contains(&format!("file={again}"))
+            && kinds[2].split_whitespace().nth(1) == Some("stuck"),
+        "{log}"
+    );
+    assert_eq!(
+        log.lines()
+            .filter(|line| line.split_whitespace().nth(1) == Some("delivered"))
+            .count(),
+        1,
+        "the delivering pass also writes delivered: {log}"
+    );
+}
+
+/// A `dispatch.json` written before `stuck_logged` existed parses, and
+/// the missing field is an empty set: the first stuck pass logs once
+/// and the second does not. A parse-only check already passes on the
+/// base; the second pass is what fails there (it logs `stuck` again).
+#[test]
+fn an_old_dispatch_json_without_the_new_field_still_loads() {
+    if skip_mode_000() {
+        return;
+    }
+    let (root, _hub, mut client) = kit(&[("opus", "s1")], &["s1"]);
+    let dir = seat::seat_dir(&root, "opus");
+    let path = dir.join("dispatch.json");
+    let old = "{\n  \"items\": {}\n}\n";
+    std::fs::write(&path, old).unwrap();
+    assert!(
+        !old.contains("stuck_logged"),
+        "the fixture must omit the field"
+    );
+    let parsed: dstate::DispatchState = serde_json::from_str(old).unwrap();
+    assert!(
+        parsed.stuck_logged.is_empty(),
+        "an absent field is an empty set"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        old,
+        "the pass has not rewritten the file yet"
+    );
+
+    let name = format!("{}-stuck00c.msg", msg::now_ts());
+    plant_mode_000(&dir, &name);
+    assert_eq!(
+        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+        Pass::Idle,
+        "the old file parses; a parse failure would be Blocked"
+    );
+    assert_eq!(
+        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+        Pass::Idle
+    );
+    let log = log_text(&root);
+    assert!(
+        !log.contains("does not parse"),
+        "the old file parsed: {log}"
+    );
+    assert_eq!(
+        stuck_log_kinds(&root),
+        vec!["stuck".to_string()],
+        "empty set, then remembered: {log}"
+    );
+    let reloaded = dstate::load_state(&dir);
+    assert_eq!(reloaded.stuck_logged.len(), 1);
+    assert_eq!(reloaded.stuck_logged.iter().next().unwrap().file, name);
+}

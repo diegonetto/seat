@@ -12,7 +12,7 @@ use crate::board;
 use crate::drain::{self, Received};
 use crate::dstate::{
     direct_key, direct_text, key_base, load_state, log_line, next_delivery_key, store_state,
-    DispatchState, ItemState, LastDelivery, Phase,
+    DispatchState, ItemState, LastDelivery, Phase, StuckLogged,
 };
 use crate::error::{Result, SeatError};
 use crate::hub::{Hub, HubConfig};
@@ -169,25 +169,42 @@ pub(crate) fn pass_seat(root: &Path, seat: &str, hub: &mut Hub) -> Result<Pass> 
             "unreadable or badly marked mail was rejected",
         );
     }
+    // Once per pass, before either early return (no items, or an
+    // inactive session). A stuck file with no key is not inserted, so
+    // that pass is still Idle after this line. The next scan reloads
+    // `dispatch.json` after the worker exits, so a changed set has to
+    // be stored on the idle return below — `try_sleep` does not store
+    // while the file is still in `draining/`.
+    let stuck_changed = reconcile_stuck(root, seat, &mut state, &received.stuck);
     let mut texts: BTreeMap<String, String> = BTreeMap::new();
     for d in &received.directs {
         texts.insert(direct_key(seat, &d.file_name), direct_text(d));
     }
     // A key whose file is gone (a manual read took it) is pruned; a
     // rotated key (a generation suffix) is its file's key too, so
-    // exactly one key per present file stays in flight. Item identity
-    // is the file; the delivery key is the hub `localId` and may be
-    // rotated (`next_delivery_key`).
+    // exactly one key per present file stays in flight. A stuck file
+    // has no `texts` entry; a key it already has stays, and a stuck
+    // file with no key is not inserted below. Item identity is the
+    // file; the delivery key is the hub `localId` and may be rotated
+    // (`next_delivery_key`).
+    let stuck_bases: BTreeSet<String> = received
+        .stuck
+        .iter()
+        .map(|(file, _)| direct_key(seat, file))
+        .collect();
     let before_prune = state.items.len();
-    state.items.retain(|k, _| texts.contains_key(key_base(k)));
+    state.items.retain(|k, _| {
+        let base = key_base(k);
+        texts.contains_key(base) || stuck_bases.contains(base)
+    });
     for t in texts.keys() {
         if !state.items.keys().any(|k| key_base(k) == t.as_str()) {
             state.items.insert(t.clone(), ItemState::default());
         }
     }
     if state.items.is_empty() {
-        if before_prune > 0 || pane_fact_changed {
-            store_state(&dir, &state)?; // persist the prune / the pane fact
+        if before_prune > 0 || pane_fact_changed || stuck_changed {
+            store_state(&dir, &state)?; // persist the prune / the pane fact / the stuck set
         }
         // Sleep, decided here: a seat past its threshold with no mail,
         // a quiet session, and a record in the docket seat map.
@@ -240,13 +257,59 @@ pub(crate) fn pass_seat(root: &Path, seat: &str, hub: &mut Hub) -> Result<Pass> 
     }
     for (key, item) in state.items.iter_mut() {
         if item.phase == Phase::Staged {
-            hub.post_message(&session, key, &texts[key_base(key)])?;
+            // A stuck key has no text this pass: do not index `texts`.
+            let Some(text) = texts.get(key_base(key)) else {
+                continue;
+            };
+            hub.post_message(&session, key, text)?;
             item.phase = Phase::Posted;
             item.accepted_at = Some(seat::now_ts());
         }
     }
     store_state(&dir, &state)?;
     poll_round(root, seat, hub, &session, &mut state, &received, &texts)
+}
+
+/// Log `stuck` for each `(file, error)` not already remembered, and
+/// one `unstuck` line for each remembered file this pass did not see.
+/// Replace the remembered set with this pass's pairs. Returns whether
+/// the set changed.
+fn reconcile_stuck(
+    root: &Path,
+    seat: &str,
+    state: &mut DispatchState,
+    stuck: &[(String, String)],
+) -> bool {
+    let this_pass: BTreeSet<StuckLogged> = stuck
+        .iter()
+        .map(|(file, error)| StuckLogged {
+            file: file.clone(),
+            error: error.clone(),
+        })
+        .collect();
+    let previously = std::mem::take(&mut state.stuck_logged);
+    for (file, err) in stuck {
+        if !previously
+            .iter()
+            .any(|prior| prior.file == *file && prior.error == *err)
+        {
+            log_line(root, "stuck", seat, &format!("file={file} {err}"));
+        }
+    }
+    // One line per file, not per old error text: the file cleared.
+    let still: BTreeSet<&str> = this_pass.iter().map(|s| s.file.as_str()).collect();
+    let mut announced: BTreeSet<&str> = BTreeSet::new();
+    for prior in &previously {
+        if still.contains(prior.file.as_str()) {
+            continue;
+        }
+        if announced.insert(prior.file.as_str()) {
+            log_line(root, "unstuck", seat, &format!("file={}", prior.file));
+        }
+    }
+    let changed = previously != this_pass;
+    state.stuck_logged = this_pass;
+    changed
 }
 
 /// The seat's inbox mail, oldest first; an unreadable inbox reads
@@ -340,7 +403,11 @@ fn poll_round(
         return Ok(Pass::Blocked);
     }
     for key in &absent {
-        hub.post_message(session, key, &texts[key_base(key)])?;
+        // A stuck key is not re-posted when the hub reports it absent.
+        let Some(text) = texts.get(key_base(key)) else {
+            continue;
+        };
+        hub.post_message(session, key, text)?;
         if let Some(item) = state.items.get_mut(key) {
             item.accepted_at = Some(seat::now_ts());
         }
@@ -351,14 +418,27 @@ fn poll_round(
     }
     let invoked_at = seat::now_ts();
     commit_invoked(root, seat, received, state, &invoked)?;
-    state.last_delivery = Some(LastDelivery {
-        session: session.to_string(),
-        invoked_at: invoked_at.clone(),
-    });
-    for key in &invoked {
+    // Only a key this pass marks Done. A stuck key left at its phase
+    // is not delivered, and it does not stamp `last_delivery` on its own.
+    let delivered: Vec<&String> = invoked
+        .iter()
+        .filter(|key| {
+            state
+                .items
+                .get(key.as_str())
+                .is_some_and(|i| i.phase == Phase::Done)
+        })
+        .collect();
+    if !delivered.is_empty() {
+        state.last_delivery = Some(LastDelivery {
+            session: session.to_string(),
+            invoked_at: invoked_at.clone(),
+        });
+    }
+    for key in &delivered {
         let accepted = state
             .items
-            .get(key)
+            .get(key.as_str())
             .and_then(|i| i.accepted_at.clone())
             .unwrap_or_default();
         log_line(
@@ -376,9 +456,35 @@ fn poll_round(
     })
 }
 
+/// True when `key` is the delivery key (any generation) of a file this
+/// pass could not read.
+fn stuck_key(seat: &str, received: &Received, key: &str) -> bool {
+    let base = key_base(key);
+    received
+        .stuck
+        .iter()
+        .any(|(file, _)| direct_key(seat, file) == base)
+}
+
+/// The same rename the directs loop uses: it does not read the file.
+/// `NotFound` counts as done; any other error returns.
+fn archive_staged(dir: &Path, file: &str) -> Result<()> {
+    let to = dir.join("archive").join(file);
+    if let Err(e) = std::fs::rename(dir.join("draining").join(file), &to) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return Err(e.into());
+        }
+    }
+    Ok(())
+}
+
 /// Commit exactly the invoked items under the seat lock: archive the
 /// invoked directs (a file already taken by a manual read counts as
-/// done). A rotated key (a generation suffix) is its file's key.
+/// done). A stuck file is archived unread only when its key's phase
+/// at entry is `Posted` or `Working` and the hub reports that key
+/// invoked; any other stuck key keeps the phase it has here (a key
+/// `rotate_in_flight` or a binding change left `Staged` is not
+/// archived). A rotated key (a generation suffix) is its file's key.
 pub(crate) fn commit_invoked(
     root: &Path,
     seat: &str,
@@ -388,20 +494,37 @@ pub(crate) fn commit_invoked(
 ) -> Result<()> {
     let dir = seat::seat_dir(root, seat);
     let _lock = Flock::seat(&dir, seat)?;
+    // Phase at entry, before any rename. A stuck key is marked Done
+    // only in the Posted/Working exception; every other invoked key
+    // that is in flight is marked Done, including a direct a manual
+    // read already removed.
+    let mark_done: Vec<String> = invoked
+        .iter()
+        .filter(|key| match state.items.get(key.as_str()) {
+            Some(item) => {
+                !stuck_key(seat, received, key)
+                    || matches!(item.phase, Phase::Posted | Phase::Working)
+            }
+            None => false,
+        })
+        .map(|key| (*key).clone())
+        .collect();
     for d in &received.directs {
         let base = direct_key(seat, &d.file_name);
         if !invoked.iter().any(|k| key_base(k) == base) {
             continue;
         }
-        let to = dir.join("archive").join(&d.file_name);
-        if let Err(e) = std::fs::rename(dir.join("draining").join(&d.file_name), &to) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                return Err(e.into());
-            }
+        archive_staged(&dir, &d.file_name)?;
+    }
+    for (file, _) in &received.stuck {
+        let base = direct_key(seat, file);
+        if !mark_done.iter().any(|k| key_base(k) == base) {
+            continue;
         }
+        archive_staged(&dir, file)?;
     }
     seat::update_meta(&dir, |meta| meta.last_drained = Some(seat::now_ts()))?;
-    for key in invoked {
+    for key in &mark_done {
         if let Some(item) = state.items.get_mut(key) {
             item.phase = Phase::Done;
         }
