@@ -2380,6 +2380,7 @@ mod tests {
     /// id and the source stays where it is.
     #[test]
     fn done_recreates_missing_archive_and_errors_if_archive_is_a_file() {
+        use std::os::unix::fs::PermissionsExt;
         let root = setup();
         verbs::cmd_send(&root, Some("alpha"), "beta", "still draining", None).unwrap();
         let dir = seat::seat_dir(&root, "beta");
@@ -2425,6 +2426,38 @@ mod tests {
         assert!(err.to_string().contains(&blocked_id), "{err}");
         assert!(dir.join("draining").join(&blocked_name).is_file());
         assert!(dir.join("archive").is_file());
+
+        // A regular file at `archive/` never reaches `settle`: `done`'s
+        // pre-lock listings call `read_dir` and refuse on ENOTDIR.
+        // Remove it and make the seat directory unwritable so the
+        // refusal is `settle`'s `create_dir_all` (EACCES). The lock
+        // file already exists from `hold`, so `Flock::seat` still
+        // opens it. On main that rename's `NotFound` is `AlreadyDone`
+        // and `done` exits 0.
+        std::fs::remove_file(dir.join("archive")).unwrap();
+        if skip_mode_000() {
+            return;
+        }
+        let prior = std::fs::metadata(&dir).unwrap().permissions();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let settled = settle(&root, "beta", &blocked_id);
+        let (done_res, _) = done_run(&root, None, &[blocked_id.clone()]);
+        std::fs::set_permissions(&dir, prior).unwrap();
+        let settle_err = settled.unwrap_err();
+        assert!(
+            matches!(
+                settle_err,
+                SeatError::Io(ref io) if io.kind() == std::io::ErrorKind::PermissionDenied
+            ),
+            "{settle_err}"
+        );
+        let done_err = done_res.unwrap_err().to_string();
+        assert!(
+            done_err.contains(&blocked_id) && done_err.contains("Permission denied"),
+            "{done_err}"
+        );
+        assert!(dir.join("draining").join(&blocked_name).is_file());
+        assert!(!dir.join("archive").exists());
     }
 
     /// A file left in `draining/` with `archive/` removed is a
