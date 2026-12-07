@@ -113,15 +113,19 @@ refused id never blocks the others, every id that can be archived is
 archived, and the command exits nonzero when any id was refused — each
 refusal reported exactly once, in one error line. Each id is 8
 lowercase hex, else that id is refused. Per id, every seat is searched
-for `*-<id>.msg` in `draining/`, `archive/`, `inbox/` and
+for `*-<id>.msg` in `draining/`, `inbox/`, `archive/` and
 `quarantine/`: two or more matches in `draining/` is refused naming
-both; exactly one is the pick, leased or not; a match already in
-`archive/` is success (nothing moves); a match in `inbox/` is archived
-only for a `webhook.payload` seat whose `<seat>/webhook-delivered.json`
-records the id (payload mode's delivered mail) — any other inbox match
-is refused (`read it first`); a match in `quarantine/` is refused
-(never delivered); an id the board cannot account for anywhere is
-refused (`not on this board`). The pick and the rename happen under
+both; exactly one is the pick, leased or not; two or more matches in
+`inbox/` is refused naming every `<seat>/inbox/<file>` (`id {id}
+matches multiple inbox files`); exactly one match in `inbox/` is
+archived only for a `webhook.payload` seat whose
+`<seat>/webhook-delivered.json` records the id (payload mode's
+delivered mail) — any other inbox match is refused (`read it first`);
+a match already in `archive/` is success (nothing moves) only when
+`draining/` and `inbox/` are empty; a match in `quarantine/` is
+refused (never delivered), and an `archive/` match still outranks it;
+an id the board cannot account for anywhere is refused
+(`not on this board`). The pick and the rename happen under
 the owning seat's lock, where the id's folder is re-resolved — an id a
 read or lease moved to `draining/` by then is archived from there, so
 a settle never exits 0 with the mail still leased — and `last_drained`

@@ -26,6 +26,16 @@ Notable changes to this crate. Versions follow semantic versioning.
 
 ### Changed
 
+- `seat done` checks live inbox mail before an archived copy. Per id,
+  `draining/` stays first (two or more matches refused naming both;
+  exactly one is the pick). Then `inbox/`: two or more `*-<id>.msg`
+  matches is refused naming every `<seat>/inbox/<file>` (`id {id}
+  matches multiple inbox files`); exactly one is settled — retired
+  when the seat is `webhook.payload` and `webhook-delivered.json`
+  records the id, otherwise refused (`read it first`). An `archive/`
+  match is silent success only when `draining/` and `inbox/` are both
+  empty, and it still outranks `quarantine/`, so a dead-letter
+  collision does not break an idempotent retry.
 - `seat-role wake` takes seat names only (slice 3 of 3 of "seats have
   no roles"). The transitional role-word fallback in `seat_row`
   (`kit/scripts/seat-role.py`) is gone: a word that is not a seat name

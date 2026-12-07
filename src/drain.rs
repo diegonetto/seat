@@ -231,12 +231,17 @@ pub fn hold(root: &Path, seat_name: &str, out: &mut dyn Write) -> Result<()> {
 /// archived from there. Decision order per id: two or more
 /// `*-<id>.msg` files in any seat's `draining/` is refused, naming
 /// both as `<seat>/draining/<file>`; exactly one is the pick, leased
-/// or not; else a file already in some `archive/` is success (already
-/// done, nothing moves); else a file in `inbox/` names the owner —
-/// archived only for a `webhook.payload` seat whose
-/// `webhook-delivered.json` records the id (payload mode's delivered
-/// mail), else refused (`read it first`); else one in `quarantine/`
-/// is refused (never delivered); else the id is not on this board.
+/// or not; else two or more in `inbox/` is refused, naming every
+/// `<seat>/inbox/<file>` (`id {id} matches multiple inbox files`);
+/// exactly one in `inbox/` names the owner — archived only for a
+/// `webhook.payload` seat whose `webhook-delivered.json` records the
+/// id (payload mode's delivered mail), else refused (`read it
+/// first`); else a file already in some `archive/` is success
+/// (already done, nothing moves), and only when `draining/` and
+/// `inbox/` are both empty; else one in `quarantine/` is refused
+/// (never delivered). An `archive/` match still outranks
+/// `quarantine/`, so a dead-letter collision stays a successful
+/// retry. Otherwise the id is not on this board.
 /// Each archived id appends one line to `dispatch.log` (`done
 /// seat=<owner> id=<id> by=<--seat if given, else "unknown">`), and
 /// when the caller's `--seat` is a different seat, one line to `err`
@@ -305,10 +310,20 @@ pub fn done(root: &Path, caller: Option<&str>, ids: &[String], err: &mut dyn Wri
             continue;
         } else if let Some((seat_name, _)) = staged.into_iter().next() {
             seat_name
-        } else if archived {
-            continue; // already done: success, nothing moves
+        } else if inbox.len() > 1 {
+            let names = inbox
+                .iter()
+                .map(|(s, f)| format!("{s}/inbox/{f}"))
+                .collect::<Vec<_>>()
+                .join(" and ");
+            refusals.push(format!("id {id} matches multiple inbox files: {names}"));
+            continue;
         } else if let Some((seat_name, _)) = inbox.into_iter().next() {
             seat_name
+        } else if archived {
+            // Silent success only when draining and inbox are empty.
+            // Archive still outranks quarantine below.
+            continue;
         } else if let Some((seat_name, _)) = quarantined.into_iter().next() {
             refusals.push(format!(
                 "id {id} is in {seat_name}/quarantine; it was never delivered"
@@ -413,10 +428,23 @@ fn settle(root: &Path, owner: &str, id: &str) -> Result<Settled> {
             Err(e) => Err(e.into()),
         };
     }
-    if !matching(&dir, id, "archive")?.is_empty() {
-        return Ok(Settled::AlreadyDone); // already done: success, nothing moves
+    // Inbox before archive: a live file is settled even when this seat
+    // already holds an archived copy of the id. Two or more inbox
+    // matches are refused naming each. Archive is silent success only
+    // when inbox is empty (draining was empty above), and it still
+    // outranks quarantine below.
+    let inbox = matching(&dir, id, "inbox")?;
+    if inbox.len() > 1 {
+        let names = inbox
+            .iter()
+            .map(|f| format!("{owner}/inbox/{f}"))
+            .collect::<Vec<_>>()
+            .join(" and ");
+        return Ok(Settled::Refused(format!(
+            "id {id} matches multiple inbox files: {names}"
+        )));
     }
-    if let Some(file) = matching(&dir, id, "inbox")?.into_iter().next() {
+    if let Some(file) = inbox.into_iter().next() {
         // Payload retirement, and only that: a seat with the
         // `webhook.payload` marker may retire an id its webhook
         // recorded as delivered in the body (`webhook-delivered.json`
@@ -431,6 +459,9 @@ fn settle(root: &Path, owner: &str, id: &str) -> Result<Settled> {
         let to = dir.join("archive").join(&file);
         std::fs::rename(dir.join("inbox").join(&file), &to)?;
         return Ok(Settled::Archived(stamp_last_drained(&dir)));
+    }
+    if !matching(&dir, id, "archive")?.is_empty() {
+        return Ok(Settled::AlreadyDone); // already done: success, nothing moves
     }
     if !matching(&dir, id, "quarantine")?.is_empty() {
         return Ok(Settled::Refused(format!(
@@ -1533,6 +1564,166 @@ mod tests {
             msg::list_msg_dir(&alpha_dir.join("archive")).unwrap().len(),
             1
         );
+    }
+
+    /// An unread inbox file is refused even when some seat already
+    /// holds an `archive/` copy of the same id. The copy used to be
+    /// silent success, in `done` (any seat's archive) and again in
+    /// `settle` (the owner's own archive), and the inbox file never
+    /// moved.
+    #[test]
+    fn done_refuses_unread_inbox_even_when_archived_copy_exists() {
+        let root = setup();
+        verbs::cmd_send(&root, Some("alpha"), "beta", "still unread", None).unwrap();
+        let beta = seat::seat_dir(&root, "beta");
+        let alpha = seat::seat_dir(&root, "alpha");
+        let inbox = msg::list_msg_dir(&beta.join("inbox")).unwrap();
+        assert_eq!(inbox.len(), 1);
+        let name = inbox[0].file_name().unwrap().to_str().unwrap().to_string();
+        let id = id_of(&inbox[0]);
+        let planted = format!("20200101T000000.000000-{id}.msg");
+        let unread = format!("done: id {id} is unread in beta/inbox; read it first");
+
+        // Another seat's archive: `done` used to return before inbox.
+        std::fs::copy(&inbox[0], alpha.join("archive").join(&planted)).unwrap();
+        let (r, notice) = done_run(&root, None, &[id.clone()]);
+        assert_eq!(r.unwrap_err().to_string(), unread);
+        assert_eq!(notice, "");
+        assert!(beta.join("inbox").join(&name).is_file());
+        assert!(msg::list_msg_dir(&beta.join("archive")).unwrap().is_empty());
+        assert!(alpha.join("archive").join(&planted).is_file());
+
+        // The owner's own archive: `settle` used to return AlreadyDone
+        // before it looked at inbox.
+        std::fs::remove_file(alpha.join("archive").join(&planted)).unwrap();
+        std::fs::copy(&inbox[0], beta.join("archive").join(&planted)).unwrap();
+        let (r, _) = done_run(&root, None, &[id]);
+        assert_eq!(r.unwrap_err().to_string(), unread);
+        assert!(beta.join("inbox").join(&name).is_file());
+        assert!(beta.join("archive").join(&planted).is_file());
+        assert!(!beta.join("archive").join(&name).is_file());
+    }
+
+    /// A payload seat retires delivered inbox mail even when an
+    /// archived copy of the same id already exists, on that seat or
+    /// on another. The inbox file moves to `archive/`; the planted
+    /// copy stays, and a retry of the now-archived id succeeds.
+    #[test]
+    fn done_retires_payload_inbox_even_when_archived_copy_exists_same_or_other_seat() {
+        let root = setup();
+        verbs::cmd_send(&root, Some("alpha"), "beta", "same seat collision", None).unwrap();
+        verbs::cmd_send(&root, Some("alpha"), "beta", "other seat collision", None).unwrap();
+        let beta = seat::seat_dir(&root, "beta");
+        let alpha = seat::seat_dir(&root, "alpha");
+        std::fs::write(beta.join("webhook.payload"), "").unwrap();
+        let inbox = msg::list_msg_dir(&beta.join("inbox")).unwrap();
+        assert_eq!(inbox.len(), 2);
+        let same_name = inbox[0].file_name().unwrap().to_str().unwrap().to_string();
+        let other_name = inbox[1].file_name().unwrap().to_str().unwrap().to_string();
+        let same_id = id_of(&inbox[0]);
+        let other_id = id_of(&inbox[1]);
+        seat::atomic_write_json(
+            &beta.join("webhook-delivered.json"),
+            format!("[\"{same_id}\", \"{other_id}\"]"),
+        )
+        .unwrap();
+
+        let planted = format!("20200101T000000.000000-{same_id}.msg");
+        std::fs::copy(&inbox[0], beta.join("archive").join(&planted)).unwrap();
+        let (r, _) = done_run(&root, None, &[same_id.clone()]);
+        r.unwrap();
+        assert!(!beta.join("inbox").join(&same_name).exists());
+        assert!(beta.join("archive").join(&same_name).is_file());
+        assert!(beta.join("archive").join(&planted).is_file());
+        assert!(beta.join("inbox").join(&other_name).is_file());
+        assert!(seat::read_meta(&beta).unwrap().last_drained.is_some());
+        let log = std::fs::read_to_string(root.join("dispatch.log")).unwrap();
+        let line = log.strip_suffix('\n').unwrap().split('\n').next_back().unwrap();
+        assert_eq!(
+            line.split_once(' ').unwrap().1,
+            format!("done seat=beta id={same_id} by=unknown")
+        );
+        // The id is archived now: a retry succeeds and moves nothing.
+        done_run(&root, None, &[same_id]).0.unwrap();
+        assert!(beta.join("archive").join(&same_name).is_file());
+        assert!(beta.join("archive").join(&planted).is_file());
+        assert!(beta.join("inbox").join(&other_name).is_file());
+
+        let planted_other = format!("20200101T000000.000000-{other_id}.msg");
+        std::fs::copy(&inbox[1], alpha.join("archive").join(&planted_other)).unwrap();
+        done_run(&root, None, &[other_id.clone()]).0.unwrap();
+        assert!(!beta.join("inbox").join(&other_name).exists());
+        assert!(beta.join("archive").join(&other_name).is_file());
+        assert!(alpha.join("archive").join(&planted_other).is_file());
+        assert!(msg::list_msg_dir(&beta.join("inbox")).unwrap().is_empty());
+        let log = std::fs::read_to_string(root.join("dispatch.log")).unwrap();
+        let line = log.strip_suffix('\n').unwrap().split('\n').next_back().unwrap();
+        assert_eq!(
+            line.split_once(' ').unwrap().1,
+            format!("done seat=beta id={other_id} by=unknown")
+        );
+    }
+
+    /// Two or more inbox matches for one id are refused naming every
+    /// `<seat>/inbox/<file>`, whether they sit on two seats or twice
+    /// in one inbox, and an archived copy does not turn that into
+    /// success. Nothing moves. `settle` names the same way when the
+    /// owner's inbox holds both files under the lock.
+    #[test]
+    fn done_refuses_ambiguous_inbox_matches() {
+        let root = setup();
+        verbs::cmd_send(&root, Some("alpha"), "beta", "one inbox", None).unwrap();
+        let beta = seat::seat_dir(&root, "beta");
+        let alpha = seat::seat_dir(&root, "alpha");
+        let inbox = msg::list_msg_dir(&beta.join("inbox")).unwrap();
+        assert_eq!(inbox.len(), 1);
+        let name = inbox[0].file_name().unwrap().to_str().unwrap().to_string();
+        let id = id_of(&inbox[0]);
+        let planted = format!("20200101T000000.000000-{id}.msg");
+
+        std::fs::copy(&inbox[0], alpha.join("inbox").join(&name)).unwrap();
+        std::fs::copy(&inbox[0], alpha.join("archive").join(&planted)).unwrap();
+        let (r, _) = done_run(&root, None, &[id.clone()]);
+        assert_eq!(
+            r.unwrap_err().to_string(),
+            format!(
+                "done: id {id} matches multiple inbox files: alpha/inbox/{name} and beta/inbox/{name}"
+            )
+        );
+        assert!(beta.join("inbox").join(&name).is_file());
+        assert!(alpha.join("inbox").join(&name).is_file());
+        assert!(alpha.join("archive").join(&planted).is_file());
+        assert!(msg::list_msg_dir(&beta.join("archive")).unwrap().is_empty());
+
+        // Both files in the owner's inbox, plus that seat's archive
+        // copy: `done` refuses before the lock, and `settle` refuses
+        // under it, naming both inbox files.
+        std::fs::remove_file(alpha.join("inbox").join(&name)).unwrap();
+        let dupe = format!("20200101T000000.000000-{id}.msg");
+        std::fs::copy(&inbox[0], beta.join("inbox").join(&dupe)).unwrap();
+        std::fs::copy(&inbox[0], beta.join("archive").join(&planted)).unwrap();
+        // `matching` lists names in filename order, the same order
+        // `list_msg_dir` sorts.
+        let mut names = vec![dupe.clone(), name.clone()];
+        names.sort();
+        let both = format!("beta/inbox/{} and beta/inbox/{}", names[0], names[1]);
+        let (r, _) = done_run(&root, None, &[id.clone()]);
+        assert_eq!(
+            r.unwrap_err().to_string(),
+            format!("done: id {id} matches multiple inbox files: {both}")
+        );
+        match settle(&root, "beta", &id).unwrap() {
+            Settled::Refused(reason) => {
+                assert_eq!(reason, format!("id {id} matches multiple inbox files: {both}"));
+            }
+            Settled::Archived(_) => panic!("ambiguous inbox was archived"),
+            Settled::AlreadyDone => panic!("ambiguous inbox was treated as already done"),
+        }
+        assert!(beta.join("inbox").join(&name).is_file());
+        assert!(beta.join("inbox").join(&dupe).is_file());
+        assert!(beta.join("archive").join(&planted).is_file());
+        assert!(!beta.join("archive").join(&name).is_file());
+        assert!(!alpha.join("inbox").join(&name).exists());
     }
 
     /// One good id and one unknown id in one command: each id settles
