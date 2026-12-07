@@ -1,11 +1,10 @@
-use std::io::Write;
-use std::path::Path;
-
 use crate::board::{self, valid_name};
 use crate::error::{Result, SeatError};
 use crate::identity;
 use crate::msg;
 use crate::seat;
+use std::io::Write;
+use std::path::Path;
 
 pub fn cmd_init(root: &Path) -> Result<()> {
     board::init(root)?;
@@ -146,11 +145,10 @@ pub fn sender_token(root: &Path, seat_name: &str) -> Result<String> {
 /// as `inbox` to a factory seat. `env_session` is the caller's
 /// `HAPI_SESSION_ID`, read at the CLI edge. This is the library half
 /// of the verb: the identity and token checks, the sender's meta.json,
-/// the write, the last-seen touch. Stdout stays quiet, so service
-/// callers (the dispatcher's alarm) send without touching stdout and
-/// pass no `HAPI_SESSION_ID` into the identity rule. A last-seen stamp
-/// that fails after the message is published writes one warning to
-/// stderr and still returns the header.
+/// the write, the last-seen touch. Stdout stays quiet. Service callers
+/// (the dispatcher's alarm) pass no `HAPI_SESSION_ID` into the identity
+/// rule. A last-seen stamp that fails after the message is published
+/// writes one warning to stderr and still returns the header.
 pub fn send(
     root: &Path,
     from: Option<&str>,
@@ -190,8 +188,7 @@ pub(crate) fn send_with(
         who.session.as_deref(),
     )?;
     if let Err(error) = touch_last_seen(root, from) {
-        // Same failure mode as eprintln!: a broken sink panics, and a
-        // stamp failure still returns the header below.
+        // A broken sink panics, matching eprintln!.
         writeln!(
             err,
             "seat: last_seen for {from} ({}) not updated: {error}",
