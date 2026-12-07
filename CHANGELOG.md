@@ -32,7 +32,8 @@ Notable changes to this crate. Versions follow semantic versioning.
   token stay bad marks, and a format or auth failure is still
   quarantined. The one exception: an in-flight key that is `posted` or
   `working` and that the hub reports invoked is archived without being
-  read and is not paged.
+  read and is not paged. A stuck file is logged once and `unstuck`
+  when it clears.
 - `seat done` checks live inbox mail before an archived copy. Per id,
   `draining/` stays first (two or more matches refused naming both;
   exactly one is the pick). Then `inbox/`: two or more `*-<id>.msg`

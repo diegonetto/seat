@@ -1,13 +1,13 @@
 //! The dispatcher's per-seat state: `dispatch.json` (each in-flight
 //! key, its target session and phase, the last delivery for status's
-//! `awake`), the stable delivery keys, the exact text `seat read` prints
-//! for an item, and the one-line log.
+//! `awake`, the stuck pairs already logged), the stable delivery keys,
+//! the exact text `seat read` prints for an item, and the one-line log.
 use crate::drain::ReceivedDirect;
 use crate::error::Result;
 use crate::identity::Bindings;
 use crate::seat;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -89,6 +89,16 @@ pub(crate) struct RingState {
     pub(crate) failures: u32,
 }
 
+/// One stuck file already named in `dispatch.log`: the file name and
+/// the error text of that line. The pair is the identity of the log
+/// line, so a later pass with the same pair writes nothing, and a
+/// changed error text is a new pair.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct StuckLogged {
+    pub(crate) file: String,
+    pub(crate) error: String,
+}
+
 /// Per-seat dispatcher state (`<seat>/dispatch.json`), written
 /// atomically before any POST so a restart resumes exactly.
 #[derive(Serialize, Deserialize, Debug, Default, Clone)]
@@ -119,6 +129,15 @@ pub struct DispatchState {
     /// The held wake above: set when seat-role answers `up`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) wake_hold: Option<WakeHold>,
+    /// Stuck `(file, error)` pairs already logged for this seat.
+    /// Replaced each pass by that pass's stuck pairs: a file that
+    /// recovers and later sticks again is logged again, and so is a
+    /// file whose error text changes. A file that leaves the set is
+    /// one `unstuck` line. Absent in an old `dispatch.json`, and
+    /// omitted while empty, so a file written before this field still
+    /// parses and an empty set does not change pinned bytes.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) stuck_logged: BTreeSet<StuckLogged>,
 }
 
 pub fn load_state(dir: &Path) -> DispatchState {

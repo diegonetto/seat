@@ -12,7 +12,7 @@ use crate::board;
 use crate::drain::{self, Received};
 use crate::dstate::{
     direct_key, direct_text, key_base, load_state, log_line, next_delivery_key, store_state,
-    DispatchState, ItemState, LastDelivery, Phase,
+    DispatchState, ItemState, LastDelivery, Phase, StuckLogged,
 };
 use crate::error::{Result, SeatError};
 use crate::hub::{Hub, HubConfig};
@@ -171,10 +171,14 @@ pub(crate) fn pass_seat(root: &Path, seat: &str, hub: &mut Hub) -> Result<Pass> 
     }
     // Once per pass, before either early return (no items, or an
     // inactive session). A stuck file with no key is not inserted, so
-    // that pass is still Idle after this line.
-    for (file, err) in &received.stuck {
-        log_line(root, "stuck", seat, &format!("file={file} {err}"));
-    }
+    // that pass is still Idle after this line. A pair already in
+    // `stuck_logged` is not logged again; a remembered file that is
+    // not stuck this pass gets one `unstuck` line; the set becomes
+    // this pass's pairs. The next scan reloads `dispatch.json` after
+    // the worker exits, so a change has to be stored on the idle
+    // return below — `try_sleep` does not store while the file is
+    // still in `draining/`.
+    let stuck_changed = reconcile_stuck(root, seat, &mut state, &received.stuck);
     let mut texts: BTreeMap<String, String> = BTreeMap::new();
     for d in &received.directs {
         texts.insert(direct_key(seat, &d.file_name), direct_text(d));
@@ -202,8 +206,8 @@ pub(crate) fn pass_seat(root: &Path, seat: &str, hub: &mut Hub) -> Result<Pass> 
         }
     }
     if state.items.is_empty() {
-        if before_prune > 0 || pane_fact_changed {
-            store_state(&dir, &state)?; // persist the prune / the pane fact
+        if before_prune > 0 || pane_fact_changed || stuck_changed {
+            store_state(&dir, &state)?; // persist the prune / the pane fact / the stuck set
         }
         // Sleep, decided here: a seat past its threshold with no mail,
         // a quiet session, and a record in the docket seat map.
@@ -267,6 +271,49 @@ pub(crate) fn pass_seat(root: &Path, seat: &str, hub: &mut Hub) -> Result<Pass> 
     }
     store_state(&dir, &state)?;
     poll_round(root, seat, hub, &session, &mut state, &received, &texts)
+}
+
+/// Log `stuck` for each `(file, error)` not already remembered, and
+/// one `unstuck` line for each remembered file this pass did not see.
+/// Replace the remembered set with this pass's pairs. Returns whether
+/// the set changed: the idle path must store that, because nothing
+/// else on that path writes `dispatch.json` while the file remains.
+fn reconcile_stuck(
+    root: &Path,
+    seat: &str,
+    state: &mut DispatchState,
+    stuck: &[(String, String)],
+) -> bool {
+    let this_pass: BTreeSet<StuckLogged> = stuck
+        .iter()
+        .map(|(file, error)| StuckLogged {
+            file: file.clone(),
+            error: error.clone(),
+        })
+        .collect();
+    let previously = std::mem::take(&mut state.stuck_logged);
+    for (file, err) in stuck {
+        if !previously
+            .iter()
+            .any(|prior| prior.file == *file && prior.error == *err)
+        {
+            log_line(root, "stuck", seat, &format!("file={file} {err}"));
+        }
+    }
+    // One line per file, not per old error text: the file cleared.
+    let still: BTreeSet<&str> = this_pass.iter().map(|s| s.file.as_str()).collect();
+    let mut announced: BTreeSet<&str> = BTreeSet::new();
+    for prior in &previously {
+        if still.contains(prior.file.as_str()) {
+            continue;
+        }
+        if announced.insert(prior.file.as_str()) {
+            log_line(root, "unstuck", seat, &format!("file={}", prior.file));
+        }
+    }
+    let changed = previously != this_pass;
+    state.stuck_logged = this_pass;
+    changed
 }
 
 /// The seat's inbox mail, oldest first; an unreadable inbox reads
