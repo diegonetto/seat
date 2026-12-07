@@ -3,9 +3,15 @@
 //! refused register that writes nothing, reset, and the
 //! identity-rule sends (a bound session sends as its seat; an
 //! unbound omitted `--from` sends as `inbox` to a factory seat).
+//! A sender token with no meta.json, or with corrupt meta, publishes
+//! nothing; a last-seen stamp that fails after a published message
+//! still returns Ok.
 use crate::error::SeatError;
 use crate::testutil::temp_root;
-use crate::verbs::{cmd_register, cmd_reset, cmd_send, sender_token};
+use crate::verbs::{
+    cmd_register, cmd_reset, cmd_send, cmd_send_with, send, send_with, sender_token,
+    touch_last_seen,
+};
 use crate::{board, drain, msg, seat};
 
 fn setup() -> std::path::PathBuf {
@@ -852,6 +858,183 @@ fn send_names_a_ghost_sender_and_an_unknown_destination_in_full() {
             .to_string(),
         "seat ghost is not registered on this board"
     );
+}
+
+/// A sender that has a token but no readable meta.json is refused
+/// before publish. No meta.json is GhostSeat (`seat {name} has no
+/// token on this board`); corrupt JSON is CorruptMeta. Either way
+/// `to/inbox/` stays empty.
+#[test]
+fn send_refuses_corrupt_or_missing_sender_meta_without_publishing() {
+    let root = setup();
+    cmd_register(&root, "beta", "sb", None, None, Vec::new(), None, None).unwrap();
+    let sender = seat::create(&root, "alpha").unwrap();
+    msg::mint_token(&seat::token_path(&sender)).unwrap();
+    assert!(seat::token_path(&sender).is_file());
+    assert!(!seat::meta_path(&sender).exists());
+
+    let inbox = seat::seat_dir(&root, "beta").join("inbox");
+    let err = send(&root, Some("alpha"), "beta", "no meta", None).unwrap_err();
+    assert!(
+        matches!(err, SeatError::GhostSeat(ref name) if name == "alpha"),
+        "{err}"
+    );
+    assert_eq!(err.to_string(), "seat alpha has no token on this board");
+    assert!(
+        msg::list_msg_dir(&inbox).unwrap().is_empty(),
+        "missing sender meta publishes nothing"
+    );
+
+    std::fs::write(seat::meta_path(&sender), "{").unwrap();
+    let err = send(&root, Some("alpha"), "beta", "corrupt meta", None).unwrap_err();
+    assert!(matches!(err, SeatError::CorruptMeta { .. }), "{err}");
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "corrupt seat meta at {}",
+            seat::meta_path(&sender).display()
+        )
+    );
+    assert!(
+        msg::list_msg_dir(&inbox).unwrap().is_empty(),
+        "corrupt sender meta publishes nothing"
+    );
+}
+
+/// Puts `seats/alpha` back to the mode it had before the test made
+/// it 0555, including when an assertion panics.
+struct DirModeGuard {
+    path: std::path::PathBuf,
+    prev: u32,
+}
+
+impl Drop for DirModeGuard {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(self.prev));
+    }
+}
+
+/// Register alpha and beta, then set `seats/alpha` to mode 0555.
+/// `meta.json` stays readable and `update_meta` cannot create
+/// `meta.lock` (a first register does not create that file). Returns
+/// alpha's `last_seen` — register stores `Some` — and a guard that
+/// restores the directory mode. `None` when running as root, which
+/// ignores the mode.
+fn registered_readonly_sender() -> Option<(std::path::PathBuf, String, DirModeGuard)> {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root writes a mode 0555 directory");
+        return None;
+    }
+    let root = setup();
+    cmd_register(&root, "alpha", "sb", None, None, Vec::new(), None, None).unwrap();
+    cmd_register(&root, "beta", "sb", None, None, Vec::new(), None, None).unwrap();
+    let dir = seat::seat_dir(&root, "alpha");
+    assert!(
+        !seat::meta_lock_path(&dir).exists(),
+        "a first register does not create meta.lock"
+    );
+    let last_seen = seat::read_meta(&dir)
+        .unwrap()
+        .last_seen
+        .expect("register stores last_seen");
+    let prev = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+    let guard = DirModeGuard {
+        path: dir.clone(),
+        prev,
+    };
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    assert_eq!(
+        std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+        0o555
+    );
+    Some((root, last_seen, guard))
+}
+
+/// After the message is in `to/inbox/`, a `last_seen` stamp that
+/// cannot take `meta.lock` does not fail the send. Stderr is the one
+/// warning line; alpha's `last_seen` stays the value register stored.
+#[test]
+fn send_succeeds_when_last_seen_update_fails_after_publish() {
+    let Some((root, last_seen, _mode)) = registered_readonly_sender() else {
+        return;
+    };
+    let mut err = Vec::new();
+    let header = send_with(
+        &root,
+        Some("alpha"),
+        "beta",
+        "published anyway",
+        None,
+        &mut err,
+    )
+    .unwrap();
+    let stamp = touch_last_seen(&root, "alpha").unwrap_err();
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        format!(
+            "seat: last_seen for alpha ({}) not updated: {stamp}\n",
+            header.id
+        )
+    );
+    let inbox = seat::seat_dir(&root, "beta").join("inbox");
+    let messages = msg::list_msg_dir(&inbox).unwrap();
+    assert_eq!(messages.len(), 1);
+    let (got, body) = msg::read_msg(&messages[0]).unwrap();
+    assert_eq!(got.id, header.id);
+    assert_eq!(got.from, "alpha");
+    assert_eq!(body, "published anyway");
+    let meta = seat::read_meta(&seat::seat_dir(&root, "alpha")).unwrap();
+    assert_eq!(meta.last_seen.as_deref(), Some(last_seen.as_str()));
+    assert!(
+        !seat::meta_lock_path(&seat::seat_dir(&root, "alpha")).exists(),
+        "update_meta did not create meta.lock"
+    );
+}
+
+/// The same read-only sender: `cmd_send` returns `Ok(())`, the result
+/// `main` exits 0 on, the destination inbox holds the one `.msg`,
+/// stderr is `seat: last_seen for {from} ({id}) not updated: {error}`,
+/// and stdout is `sent {id} from {from} to {to}`.
+#[test]
+fn cmd_send_returns_ok_when_last_seen_update_fails_after_publish() {
+    let Some((root, last_seen, _mode)) = registered_readonly_sender() else {
+        return;
+    };
+    let mut err = Vec::new();
+    let mut out = Vec::new();
+    cmd_send_with(
+        &root,
+        Some("alpha"),
+        "beta",
+        "stamp fails, send ok",
+        None,
+        &mut err,
+        &mut out,
+    )
+    .unwrap();
+    let inbox = seat::seat_dir(&root, "beta").join("inbox");
+    let messages = msg::list_msg_dir(&inbox).unwrap();
+    assert_eq!(messages.len(), 1);
+    let (header, body) = msg::read_msg(&messages[0]).unwrap();
+    assert_eq!(body, "stamp fails, send ok");
+    assert_eq!(header.dest, "beta");
+    assert_eq!(header.from, "alpha");
+    let stamp = touch_last_seen(&root, "alpha").unwrap_err();
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        format!(
+            "seat: last_seen for alpha ({}) not updated: {stamp}\n",
+            header.id
+        )
+    );
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        format!("sent {} from alpha to beta\n", header.id)
+    );
+    let meta = seat::read_meta(&seat::seat_dir(&root, "alpha")).unwrap();
+    assert_eq!(meta.last_seen.as_deref(), Some(last_seen.as_str()));
 }
 
 /// `--mail-limit`: stored on meta.json beside `idle_after`, kept when

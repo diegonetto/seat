@@ -3,6 +3,7 @@ use crate::error::{Result, SeatError};
 use crate::identity;
 use crate::msg;
 use crate::seat;
+use std::io::Write;
 use std::path::Path;
 
 pub fn cmd_init(root: &Path) -> Result<()> {
@@ -143,16 +144,30 @@ pub fn sender_token(root: &Path, seat_name: &str) -> Result<String> {
 /// sends only as its seat, an unbound caller's omitted `--from` sends
 /// as `inbox` to a factory seat. `env_session` is the caller's
 /// `HAPI_SESSION_ID`, read at the CLI edge. This is the library half
-/// of the verb: the identity and token checks, the write, the
-/// last-seen touch — and no printing, so service callers (the
-/// dispatcher's alarm) send without touching stdout and pass no
-/// `HAPI_SESSION_ID` into the identity rule.
+/// of the verb: the identity and token checks, the sender's meta.json,
+/// the write, the last-seen touch. Stdout stays quiet. Service callers
+/// (the dispatcher's alarm) pass no `HAPI_SESSION_ID` into the identity
+/// rule. A last-seen stamp that fails after the message is published
+/// writes one warning to stderr and still returns the header.
 pub fn send(
     root: &Path,
     from: Option<&str>,
     to: &str,
     body: &str,
     env_session: Option<&str>,
+) -> Result<msg::Header> {
+    let mut err = std::io::stderr();
+    send_with(root, from, to, body, env_session, &mut err)
+}
+
+/// [`send`] with the post-publish last_seen warning written to `err`.
+pub(crate) fn send_with(
+    root: &Path,
+    from: Option<&str>,
+    to: &str,
+    body: &str,
+    env_session: Option<&str>,
+    err: &mut dyn Write,
 ) -> Result<msg::Header> {
     board::ensure_board(root)?;
     let who = identity::resolve_for_send(root, from, env_session, to)?;
@@ -161,6 +176,9 @@ pub fn send(
     valid_name(to)?;
     seat::read_meta_named(root, to)?;
     let token = sender_token(root, from)?;
+    // Missing meta stays GhostSeat. read_meta_named would turn it
+    // into UnknownSeat, which is the destination's error.
+    seat::read_meta(&seat::seat_dir(root, from))?;
     let (_, header) = msg::write_msg(
         &seat::seat_dir(root, to).join("inbox"),
         to,
@@ -169,7 +187,15 @@ pub fn send(
         body,
         who.session.as_deref(),
     )?;
-    touch_last_seen(root, from)?;
+    if let Err(error) = touch_last_seen(root, from) {
+        // A broken sink panics, matching eprintln!.
+        writeln!(
+            err,
+            "seat: last_seen for {from} ({}) not updated: {error}",
+            header.id
+        )
+        .expect("failed printing to stderr");
+    }
     Ok(header)
 }
 
@@ -181,8 +207,24 @@ pub fn cmd_send(
     body: &str,
     env_session: Option<&str>,
 ) -> Result<()> {
-    let header = send(root, from, to, body, env_session)?;
-    println!("sent {} from {} to {to}", header.id, header.from);
+    let mut err = std::io::stderr();
+    let mut out = std::io::stdout();
+    cmd_send_with(root, from, to, body, env_session, &mut err, &mut out)
+}
+
+/// [`cmd_send`] with the sent line written to `out` and a failed stamp to `err`.
+pub(crate) fn cmd_send_with(
+    root: &Path,
+    from: Option<&str>,
+    to: &str,
+    body: &str,
+    env_session: Option<&str>,
+    err: &mut dyn Write,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let header = send_with(root, from, to, body, env_session, err)?;
+    writeln!(out, "sent {} from {} to {to}", header.id, header.from)
+        .expect("failed printing to stdout");
     Ok(())
 }
 
