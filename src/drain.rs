@@ -410,6 +410,7 @@ fn matching(dir: &Path, id: &str, sub: &str) -> Result<Vec<String>> {
 }
 
 /// How one id settled under its owner seat's lock.
+#[derive(Debug)]
 enum Settled {
     /// The file was renamed to `archive/` by this command. The string,
     /// when present, is the `last_drained` stamp failing after the
