@@ -256,8 +256,7 @@ pub(crate) fn pass_seat(root: &Path, seat: &str, hub: &mut Hub) -> Result<Pass> 
     }
     for (key, item) in state.items.iter_mut() {
         if item.phase == Phase::Staged {
-            // A stuck key has no text this pass. Skip it; do not index
-            // `texts` and do not post.
+            // A stuck key has no text this pass: do not index `texts`.
             let Some(text) = texts.get(key_base(key)) else {
                 continue;
             };

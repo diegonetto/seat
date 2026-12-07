@@ -956,7 +956,7 @@ fn register_stores_keeps_and_updates_mail_limit() {
 /// `seat read` and `seat read --lease`: stdout has the deliverable
 /// message, and the command exits nonzero with one line per stuck
 /// file naming `<seat>/draining/<file>`. On main the mode-000 files
-/// are quarantined and the command's error is a bad mark.
+/// are quarantined and the command's error is the unreadable-message error.
 #[test]
 fn read_exits_nonzero_and_names_each_stuck_file_after_printing_the_rest() {
     use std::os::unix::fs::PermissionsExt;
