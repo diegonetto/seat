@@ -8,7 +8,10 @@
 //! still returns Ok.
 use crate::error::SeatError;
 use crate::testutil::temp_root;
-use crate::verbs::{cmd_register, cmd_reset, cmd_send, send, sender_token};
+use crate::verbs::{
+    cmd_register, cmd_reset, cmd_send, cmd_send_with, send, send_with, sender_token,
+    touch_last_seen,
+};
 use crate::{board, drain, msg, seat};
 
 fn setup() -> std::path::PathBuf {
@@ -950,14 +953,31 @@ fn registered_readonly_sender() -> Option<(std::path::PathBuf, String, DirModeGu
 }
 
 /// After the message is in `to/inbox/`, a `last_seen` stamp that
-/// cannot take `meta.lock` does not fail the send. Alpha's
-/// `last_seen` stays the value register stored.
+/// cannot take `meta.lock` does not fail the send. Stderr is the one
+/// warning line; alpha's `last_seen` stays the value register stored.
 #[test]
 fn send_succeeds_when_last_seen_update_fails_after_publish() {
     let Some((root, last_seen, _mode)) = registered_readonly_sender() else {
         return;
     };
-    let header = send(&root, Some("alpha"), "beta", "published anyway", None).unwrap();
+    let mut err = Vec::new();
+    let header = send_with(
+        &root,
+        Some("alpha"),
+        "beta",
+        "published anyway",
+        None,
+        &mut err,
+    )
+    .unwrap();
+    let stamp = touch_last_seen(&root, "alpha").unwrap_err();
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        format!(
+            "seat: last_seen for alpha ({}) not updated: {stamp}\n",
+            header.id
+        )
+    );
     let inbox = seat::seat_dir(&root, "beta").join("inbox");
     let messages = msg::list_msg_dir(&inbox).unwrap();
     assert_eq!(messages.len(), 1);
@@ -974,19 +994,24 @@ fn send_succeeds_when_last_seen_update_fails_after_publish() {
 }
 
 /// The same read-only sender: `cmd_send` returns `Ok(())`, the result
-/// `main` exits 0 on, the destination inbox holds the one `.msg`, and
-/// the printed line is `sent {id} from {from} to {to}`.
+/// `main` exits 0 on, the destination inbox holds the one `.msg`,
+/// stderr is `seat: last_seen for {from} ({id}) not updated: {error}`,
+/// and stdout is `sent {id} from {from} to {to}`.
 #[test]
 fn cmd_send_returns_ok_when_last_seen_update_fails_after_publish() {
     let Some((root, last_seen, _mode)) = registered_readonly_sender() else {
         return;
     };
-    cmd_send(
+    let mut err = Vec::new();
+    let mut out = Vec::new();
+    cmd_send_with(
         &root,
         Some("alpha"),
         "beta",
         "stamp fails, send ok",
         None,
+        &mut err,
+        &mut out,
     )
     .unwrap();
     let inbox = seat::seat_dir(&root, "beta").join("inbox");
@@ -995,10 +1020,18 @@ fn cmd_send_returns_ok_when_last_seen_update_fails_after_publish() {
     let (header, body) = msg::read_msg(&messages[0]).unwrap();
     assert_eq!(body, "stamp fails, send ok");
     assert_eq!(header.dest, "beta");
+    assert_eq!(header.from, "alpha");
+    let stamp = touch_last_seen(&root, "alpha").unwrap_err();
     assert_eq!(
-        format!("sent {} from {} to beta", header.id, header.from),
-        format!("sent {} from alpha to beta", header.id),
-        "cmd_send prints `sent {{id}} from {{from}} to {{to}}`"
+        String::from_utf8(err).unwrap(),
+        format!(
+            "seat: last_seen for alpha ({}) not updated: {stamp}\n",
+            header.id
+        )
+    );
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        format!("sent {} from alpha to beta\n", header.id)
     );
     let meta = seat::read_meta(&seat::seat_dir(&root, "alpha")).unwrap();
     assert_eq!(meta.last_seen.as_deref(), Some(last_seen.as_str()));

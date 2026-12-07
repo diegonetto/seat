@@ -1,9 +1,11 @@
+use std::io::Write;
+use std::path::Path;
+
 use crate::board::{self, valid_name};
 use crate::error::{Result, SeatError};
 use crate::identity;
 use crate::msg;
 use crate::seat;
-use std::path::Path;
 
 pub fn cmd_init(root: &Path) -> Result<()> {
     board::init(root)?;
@@ -156,6 +158,19 @@ pub fn send(
     body: &str,
     env_session: Option<&str>,
 ) -> Result<msg::Header> {
+    let mut err = std::io::stderr();
+    send_with(root, from, to, body, env_session, &mut err)
+}
+
+/// [`send`] with the post-publish last_seen warning written to `err`.
+pub(crate) fn send_with(
+    root: &Path,
+    from: Option<&str>,
+    to: &str,
+    body: &str,
+    env_session: Option<&str>,
+    err: &mut dyn Write,
+) -> Result<msg::Header> {
     board::ensure_board(root)?;
     let who = identity::resolve_for_send(root, from, env_session, to)?;
     let from = who.from.as_str();
@@ -175,10 +190,14 @@ pub fn send(
         who.session.as_deref(),
     )?;
     if let Err(error) = touch_last_seen(root, from) {
-        eprintln!(
+        // Same failure mode as eprintln!: a broken sink panics, and a
+        // stamp failure still returns the header below.
+        writeln!(
+            err,
             "seat: last_seen for {from} ({}) not updated: {error}",
             header.id
-        );
+        )
+        .expect("failed printing to stderr");
     }
     Ok(header)
 }
@@ -191,8 +210,24 @@ pub fn cmd_send(
     body: &str,
     env_session: Option<&str>,
 ) -> Result<()> {
-    let header = send(root, from, to, body, env_session)?;
-    println!("sent {} from {} to {to}", header.id, header.from);
+    let mut err = std::io::stderr();
+    let mut out = std::io::stdout();
+    cmd_send_with(root, from, to, body, env_session, &mut err, &mut out)
+}
+
+/// [`cmd_send`] with the sent line written to `out` and a failed stamp to `err`.
+pub(crate) fn cmd_send_with(
+    root: &Path,
+    from: Option<&str>,
+    to: &str,
+    body: &str,
+    env_session: Option<&str>,
+    err: &mut dyn Write,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let header = send_with(root, from, to, body, env_session, err)?;
+    writeln!(out, "sent {} from {} to {to}", header.id, header.from)
+        .expect("failed printing to stdout");
     Ok(())
 }
 
