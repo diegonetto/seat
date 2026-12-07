@@ -171,13 +171,10 @@ pub(crate) fn pass_seat(root: &Path, seat: &str, hub: &mut Hub) -> Result<Pass> 
     }
     // Once per pass, before either early return (no items, or an
     // inactive session). A stuck file with no key is not inserted, so
-    // that pass is still Idle after this line. A pair already in
-    // `stuck_logged` is not logged again; a remembered file that is
-    // not stuck this pass gets one `unstuck` line; the set becomes
-    // this pass's pairs. The next scan reloads `dispatch.json` after
-    // the worker exits, so a change has to be stored on the idle
-    // return below — `try_sleep` does not store while the file is
-    // still in `draining/`.
+    // that pass is still Idle after this line. The next scan reloads
+    // `dispatch.json` after the worker exits, so a changed set has to
+    // be stored on the idle return below — `try_sleep` does not store
+    // while the file is still in `draining/`.
     let stuck_changed = reconcile_stuck(root, seat, &mut state, &received.stuck);
     let mut texts: BTreeMap<String, String> = BTreeMap::new();
     for d in &received.directs {
@@ -276,8 +273,7 @@ pub(crate) fn pass_seat(root: &Path, seat: &str, hub: &mut Hub) -> Result<Pass> 
 /// Log `stuck` for each `(file, error)` not already remembered, and
 /// one `unstuck` line for each remembered file this pass did not see.
 /// Replace the remembered set with this pass's pairs. Returns whether
-/// the set changed: the idle path must store that, because nothing
-/// else on that path writes `dispatch.json` while the file remains.
+/// the set changed.
 fn reconcile_stuck(
     root: &Path,
     seat: &str,
