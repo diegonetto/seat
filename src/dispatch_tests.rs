@@ -434,6 +434,58 @@ fn manual_drain_took_the_file_counts_as_done() {
     );
 }
 
+/// An invoked file still in `draining/` is archived into a recreated
+/// `archive/` and marked `Done`. When `archive` is a regular file,
+/// `commit_invoked` returns an error and the phase is not `Done`.
+#[test]
+fn commit_invoked_recreates_missing_archive_and_errors_if_blocked() {
+    let root = board_with(&[("opus", "s1")]);
+    send(&root, "opus", "still invoked");
+    let dir = seat::seat_dir(&root, "opus");
+    let received = drain::receive(&root, "opus").unwrap();
+    assert_eq!(received.directs.len(), 1);
+    let name = received.directs[0].file_name.clone();
+    std::fs::remove_dir_all(dir.join("archive")).unwrap();
+    let key = dstate::direct_key("opus", &name);
+    let mut state = dstate::DispatchState::default();
+    state.items.insert(
+        key.clone(),
+        dstate::ItemState {
+            phase: dstate::Phase::Posted,
+            ..Default::default()
+        },
+    );
+    let invoked = std::collections::BTreeSet::from([key.clone()]);
+    dispatch::commit_invoked(&root, "opus", &received, &mut state, &invoked).unwrap();
+    assert!(dir.join("archive").join(&name).is_file());
+    assert!(!dir.join("draining").join(&name).exists());
+    assert_eq!(state.items.get(&key).unwrap().phase, dstate::Phase::Done);
+
+    send(&root, "opus", "blocked archive");
+    let received = drain::receive(&root, "opus").unwrap();
+    assert_eq!(received.directs.len(), 1);
+    let blocked = received.directs[0].file_name.clone();
+    std::fs::remove_dir_all(dir.join("archive")).unwrap();
+    std::fs::write(dir.join("archive"), "not a directory").unwrap();
+    let key = dstate::direct_key("opus", &blocked);
+    let mut state = dstate::DispatchState::default();
+    state.items.insert(
+        key.clone(),
+        dstate::ItemState {
+            phase: dstate::Phase::Posted,
+            ..Default::default()
+        },
+    );
+    let invoked = std::collections::BTreeSet::from([key.clone()]);
+    let err = dispatch::commit_invoked(&root, "opus", &received, &mut state, &invoked).unwrap_err();
+    assert!(
+        dir.join("draining").join(&blocked).is_file(),
+        "source stays in draining: {err}"
+    );
+    assert!(dir.join("archive").is_file(), "{err}");
+    assert_ne!(state.items.get(&key).unwrap().phase, dstate::Phase::Done, "{err}");
+}
+
 /// One seat's hung hub does not delay another seat's delivery; the
 /// blocked worker's own 10 s bound ends it.
 #[test]

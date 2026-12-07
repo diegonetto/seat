@@ -467,11 +467,15 @@ fn stuck_key(seat: &str, received: &Received, key: &str) -> bool {
 }
 
 /// The same rename the directs loop uses: it does not read the file.
-/// `NotFound` counts as done; any other error returns.
+/// `archive/` is created first. `NotFound` counts as already archived
+/// only when the source path does not exist; when the source is still
+/// there, that error returns.
 fn archive_staged(dir: &Path, file: &str) -> Result<()> {
-    let to = dir.join("archive").join(file);
-    if let Err(e) = std::fs::rename(dir.join("draining").join(file), &to) {
-        if e.kind() != std::io::ErrorKind::NotFound {
+    let src = dir.join("draining").join(file);
+    let archive = dir.join("archive");
+    std::fs::create_dir_all(&archive)?;
+    if let Err(e) = std::fs::rename(&src, archive.join(file)) {
+        if e.kind() != std::io::ErrorKind::NotFound || src.exists() {
             return Err(e.into());
         }
     }

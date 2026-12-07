@@ -410,6 +410,7 @@ fn matching(dir: &Path, id: &str, sub: &str) -> Result<Vec<String>> {
 }
 
 /// How one id settled under its owner seat's lock.
+#[derive(Debug)]
 enum Settled {
     /// The file was renamed to `archive/` by this command. The string,
     /// when present, is the `last_drained` stamp failing after the
@@ -444,14 +445,19 @@ fn settle(root: &Path, owner: &str, id: &str) -> Result<Settled> {
         )));
     }
     if let Some(file) = staged.into_iter().next() {
+        let src = dir.join("draining").join(&file);
         let to = dir.join("archive").join(&file);
-        // The listing ran under the lock, so a NotFound here is a
-        // racing done that held the lock first: success, like an
-        // already-archived id (commit_invoked tolerates the same
-        // race).
-        return match std::fs::rename(dir.join("draining").join(&file), &to) {
+        // `NotFound` is already archived only when the source is
+        // gone (a racing done, like an already-archived id). A
+        // missing `archive/` is that same error while the file is
+        // still in `draining/`, so the directory is created first
+        // and a `NotFound` with the source still present returns.
+        std::fs::create_dir_all(dir.join("archive"))?;
+        return match std::fs::rename(&src, &to) {
             Ok(()) => Ok(Settled::Archived(stamp_last_drained(&dir))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settled::AlreadyDone),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !src.exists() => {
+                Ok(Settled::AlreadyDone)
+            }
             Err(e) => Err(e.into()),
         };
     }
@@ -480,8 +486,10 @@ fn settle(root: &Path, owner: &str, id: &str) -> Result<Settled> {
                 "id {id} is unread in {owner}/inbox; read it first"
             )));
         }
+        let src = dir.join("inbox").join(&file);
         let to = dir.join("archive").join(&file);
-        std::fs::rename(dir.join("inbox").join(&file), &to)?;
+        std::fs::create_dir_all(dir.join("archive"))?;
+        std::fs::rename(&src, &to)?;
         return Ok(Settled::Archived(stamp_last_drained(&dir)));
     }
     if !matching(&dir, id, "archive")?.is_empty() {
@@ -574,6 +582,7 @@ pub fn receive(root: &Path, seat_name: &str) -> Result<Received> {
 pub fn commit(root: &Path, seat_name: &str, received: &Received) -> Result<()> {
     let dir = seat::seat_dir(root, seat_name);
     for d in &received.directs {
+        std::fs::create_dir_all(dir.join("archive"))?;
         let archive = dir.join("archive").join(&d.file_name);
         std::fs::rename(dir.join("draining").join(&d.file_name), archive)?;
     }
@@ -2363,5 +2372,119 @@ mod tests {
         assert_eq!(msg::list_msg_dir(&beta.join("quarantine")).unwrap().len(), 1);
         assert!(msg::list_msg_dir(&beta.join("draining")).unwrap().is_empty());
         assert!(msg::list_msg_dir(&beta.join("archive")).unwrap().is_empty());
+    }
+
+    /// A missing `archive/` is created and the file moves into it.
+    /// `done` on a `draining/` id succeeds with the file archived; the
+    /// same for a delivered payload id still in `inbox/`. When
+    /// `archive` is a regular file, `done` returns an error for that
+    /// id and the source stays where it is.
+    #[test]
+    fn done_recreates_missing_archive_and_errors_if_archive_is_a_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = setup();
+        verbs::cmd_send(&root, Some("alpha"), "beta", "still draining", None).unwrap();
+        let dir = seat::seat_dir(&root, "beta");
+        hold_str(&root, "beta").0.unwrap();
+        let staged = msg::list_msg_dir(&dir.join("draining")).unwrap();
+        assert_eq!(staged.len(), 1);
+        let name = staged[0].file_name().unwrap().to_str().unwrap().to_string();
+        let id = id_of(&staged[0]);
+        std::fs::remove_dir_all(dir.join("archive")).unwrap();
+
+        done_run(&root, None, &[id]).0.unwrap();
+        assert!(dir.join("archive").join(&name).is_file());
+        assert!(!dir.join("draining").join(&name).exists());
+
+        verbs::cmd_send(&root, Some("alpha"), "beta", "payload inbox", None).unwrap();
+        std::fs::write(dir.join("webhook.payload"), "").unwrap();
+        let inbox = msg::list_msg_dir(&dir.join("inbox")).unwrap();
+        assert_eq!(inbox.len(), 1);
+        let inbox_name = inbox[0].file_name().unwrap().to_str().unwrap().to_string();
+        let inbox_id = id_of(&inbox[0]);
+        seat::atomic_write_json(
+            &dir.join("webhook-delivered.json"),
+            format!("[\"{inbox_id}\"]"),
+        )
+        .unwrap();
+        std::fs::remove_dir_all(dir.join("archive")).unwrap();
+
+        done_run(&root, None, &[inbox_id]).0.unwrap();
+        assert!(dir.join("archive").join(&inbox_name).is_file());
+        assert!(!dir.join("inbox").join(&inbox_name).exists());
+
+        verbs::cmd_send(&root, Some("alpha"), "beta", "blocked archive", None).unwrap();
+        hold_str(&root, "beta").0.unwrap();
+        let staged = msg::list_msg_dir(&dir.join("draining")).unwrap();
+        assert_eq!(staged.len(), 1);
+        let blocked_name = staged[0].file_name().unwrap().to_str().unwrap().to_string();
+        let blocked_id = id_of(&staged[0]);
+        std::fs::remove_dir_all(dir.join("archive")).unwrap();
+        std::fs::write(dir.join("archive"), "not a directory").unwrap();
+
+        let (r, _) = done_run(&root, None, &[blocked_id.clone()]);
+        let err = r.unwrap_err();
+        assert!(err.to_string().contains(&blocked_id), "{err}");
+        assert!(dir.join("draining").join(&blocked_name).is_file());
+        assert!(dir.join("archive").is_file());
+
+        // A regular file at `archive/` never reaches `settle`: `done`'s
+        // pre-lock listings call `read_dir` and refuse on ENOTDIR.
+        // Remove it and make the seat directory unwritable so the
+        // refusal is `settle`'s `create_dir_all` (EACCES). The lock
+        // file already exists from `hold`, so `Flock::seat` still
+        // opens it. On main that rename's `NotFound` is `AlreadyDone`
+        // and `done` exits 0.
+        std::fs::remove_file(dir.join("archive")).unwrap();
+        if skip_mode_000() {
+            return;
+        }
+        let prior = std::fs::metadata(&dir).unwrap().permissions();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let settled = settle(&root, "beta", &blocked_id);
+        let (done_res, _) = done_run(&root, None, &[blocked_id.clone()]);
+        std::fs::set_permissions(&dir, prior).unwrap();
+        let settle_err = settled.unwrap_err();
+        assert!(
+            matches!(
+                settle_err,
+                SeatError::Io(ref io) if io.kind() == std::io::ErrorKind::PermissionDenied
+            ),
+            "{settle_err}"
+        );
+        let done_err = done_res.unwrap_err().to_string();
+        assert!(
+            done_err.contains(&blocked_id) && done_err.contains("Permission denied"),
+            "{done_err}"
+        );
+        assert!(dir.join("draining").join(&blocked_name).is_file());
+        assert!(!dir.join("archive").exists());
+    }
+
+    /// A file left in `draining/` with `archive/` removed is a
+    /// redelivery: `drain` recreates `archive/`, prints the
+    /// `[redelivery]` line, and commits the file there.
+    #[test]
+    fn drain_recreates_missing_archive_before_commit() {
+        let root = setup();
+        verbs::cmd_send(&root, Some("alpha"), "beta", "left draining", None).unwrap();
+        let dir = seat::seat_dir(&root, "beta");
+        let inbox = msg::list_msg_dir(&dir.join("inbox")).unwrap();
+        assert_eq!(inbox.len(), 1);
+        let name = inbox[0].file_name().unwrap().to_str().unwrap().to_string();
+        let id = id_of(&inbox[0]);
+        std::fs::rename(&inbox[0], dir.join("draining").join(&name)).unwrap();
+        std::fs::remove_dir_all(dir.join("archive")).unwrap();
+
+        let (r, text) = drain_str(&root, "beta");
+        r.unwrap();
+        assert!(
+            text.contains(&format!(
+                "[redelivery] check whether you already did this; if so, only run: seat done {id}\n"
+            )),
+            "{text}"
+        );
+        assert!(dir.join("archive").join(&name).is_file());
+        assert!(!dir.join("draining").join(&name).exists());
     }
 }
