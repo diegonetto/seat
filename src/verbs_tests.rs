@@ -952,3 +952,81 @@ fn register_stores_keeps_and_updates_mail_limit() {
         "a refused register wrote no meta.json"
     );
 }
+
+/// `seat read` and `seat read --lease`: stdout has the deliverable
+/// message, and the command exits nonzero with one line per stuck
+/// file naming `<seat>/draining/<file>`. On main the mode-000 files
+/// are quarantined and the command's error is a bad mark.
+#[test]
+fn read_exits_nonzero_and_names_each_stuck_file_after_printing_the_rest() {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root reads a mode 000 file");
+        return;
+    }
+    let root = setup();
+    cmd_register(&root, "alpha", "sb", None, None, Vec::new(), None, None).unwrap();
+    cmd_register(&root, "beta", "sb", None, None, Vec::new(), None, None).unwrap();
+    cmd_send(&root, Some("alpha"), "beta", "readable body", None).unwrap();
+    cmd_send(&root, Some("alpha"), "beta", "stuck one", None).unwrap();
+    cmd_send(&root, Some("alpha"), "beta", "stuck two", None).unwrap();
+    let inbox = seat::seat_dir(&root, "beta").join("inbox");
+    let mut stuck_names = Vec::new();
+    for p in msg::list_msg_dir(&inbox).unwrap() {
+        let (_, body) = msg::read_msg(&p).unwrap();
+        if body != "readable body" {
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
+            stuck_names.push(p.file_name().unwrap().to_str().unwrap().to_string());
+        }
+    }
+    assert_eq!(stuck_names.len(), 2);
+
+    let mut buf = Vec::new();
+    let err = drain::drain(&root, "beta", &mut buf).unwrap_err();
+    let text = String::from_utf8(buf).unwrap();
+    assert!(text.contains("readable body"), "{text}");
+    assert!(!text.contains("stuck one") && !text.contains("stuck two"), "{text}");
+    let err_text = err.to_string();
+    let beta = seat::seat_dir(&root, "beta");
+    for name in &stuck_names {
+        assert!(
+            err_text.contains(&format!("beta/draining/{name}")),
+            "{err_text}"
+        );
+        assert!(
+            err_text.contains("could not be read") && err_text.contains("left for the next read"),
+            "{err_text}"
+        );
+        assert!(beta.join("draining").join(name).exists(), "{name}");
+    }
+    assert_eq!(err_text.matches("could not be read").count(), 2, "{err_text}");
+    assert_eq!(msg::list_msg_dir(&beta.join("archive")).unwrap().len(), 1);
+    assert!(msg::list_msg_dir(&beta.join("quarantine")).unwrap().is_empty());
+
+    // `--lease`: one stuck file is made readable again and leased;
+    // the other is still named, and it is not leased.
+    let deliver = stuck_names[0].clone();
+    let still = stuck_names[1].clone();
+    std::fs::set_permissions(
+        beta.join("draining").join(&deliver),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    let (_, body) = msg::read_msg(&beta.join("draining").join(&deliver)).unwrap();
+    let mut buf = Vec::new();
+    let err = drain::hold(&root, "beta", &mut buf).unwrap_err();
+    let text = String::from_utf8(buf).unwrap();
+    assert!(text.contains(&body), "{text}");
+    let err_text = err.to_string();
+    assert!(
+        err_text.contains(&format!("beta/draining/{still}")),
+        "{err_text}"
+    );
+    assert!(err_text.contains("could not be read"), "{err_text}");
+    assert!(err_text.contains("left for the next read"), "{err_text}");
+    assert_eq!(err_text.matches("could not be read").count(), 1, "{err_text}");
+    assert!(drain::leased(&beta.join("draining").join(&deliver)));
+    assert!(!drain::leased(&beta.join("draining").join(&still)));
+    assert!(beta.join("draining").join(&still).exists());
+    assert!(msg::list_msg_dir(&beta.join("quarantine")).unwrap().is_empty());
+}

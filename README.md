@@ -81,7 +81,11 @@ running, and it does not move any other pane.
 `read` takes a per-seat lock (`<seat>/lock`) for its whole run: a
 second read of the same seat waits, and gives up after 30 seconds with
 an error naming the seat. Reads of other seats never wait. `--lease`
-and `--done` take the same lock the same way.
+and `--done` take the same lock the same way. A message that cannot be
+read stays in `draining/`, is named on stderr, and is retried on the
+next read, unless its in-flight key is `posted` or `working` and the
+hub reports it invoked, in which case the file is archived without
+being read and is not paged.
 
 ### Lease, then done
 

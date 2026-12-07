@@ -5149,3 +5149,208 @@ fn an_unreadable_dispatch_json_blocks_the_pass_and_keeps_the_mail() {
     let alarms = std::fs::read_to_string(root.join("dispatch-alarms.json")).unwrap();
     assert!(alarms.contains("dispatch-state:opus"), "{alarms}");
 }
+
+/// Root reads through mode 000, so a chmod test cannot fail the read.
+fn skip_mode_000() -> bool {
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root reads a mode 000 file");
+        true
+    } else {
+        false
+    }
+}
+
+/// One good file and one mode-000 file whose item is already `Staged`.
+/// The hub reports both keys invoked. The good file is archived; the
+/// stuck key is not posted, not logged `delivered`, and stays
+/// `Staged`. Set that item to `Posted` and report it absent: still not
+/// posted, and the phase stays `Posted`. On main the mode-000 file is
+/// quarantined and its key is dropped.
+#[test]
+fn stuck_inflight_key_is_kept_unposted_and_not_marked_done() {
+    use std::os::unix::fs::PermissionsExt;
+    if skip_mode_000() {
+        return;
+    }
+    let (root, hub, mut client) = kit(&[("opus", "s1")], &["s1"]);
+    send(&root, "opus", "good mail");
+    let good_key = only_key(&root, "opus");
+    let dir = seat::seat_dir(&root, "opus");
+    let stuck_name = format!("{}-stuck00a.msg", msg::now_ts());
+    let draining = dir.join("draining");
+    std::fs::create_dir_all(&draining).unwrap();
+    let stuck_path = draining.join(&stuck_name);
+    std::fs::write(&stuck_path, b"unreadable").unwrap();
+    std::fs::set_permissions(&stuck_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let stuck_key = dstate::direct_key("opus", &stuck_name);
+    let mut state = dstate::DispatchState::default();
+    state.session = Some("s1".into());
+    state.items.insert(
+        stuck_key.clone(),
+        dstate::ItemState {
+            phase: dstate::Phase::Staged,
+            accepted_at: None,
+            working_at: None,
+        },
+    );
+    dstate::store_state(&dir, &state).unwrap();
+    mark(&hub, &good_key, "invoked");
+    mark(&hub, &stuck_key, "invoked");
+
+    assert_eq!(
+        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+        Pass::Waiting
+    );
+    assert_eq!(n_files(&root, "opus", "archive"), 1);
+    assert_eq!(n_files(&root, "opus", "draining"), 1);
+    assert!(stuck_path.exists(), "the stuck file stays in draining/");
+    assert!(!drain::leased(&stuck_path), "a stuck file is not leased");
+    assert_eq!(n_files(&root, "opus", "quarantine"), 0);
+    let journal = hub.journal();
+    assert!(
+        journal
+            .iter()
+            .any(|l| l.contains(&format!("POST-MSG s1 {good_key}"))),
+        "{journal:?}"
+    );
+    assert!(
+        !journal.iter().any(|l| l.contains(&stuck_key)),
+        "the stuck key is not posted: {journal:?}"
+    );
+    let log = log_text(&root);
+    assert_eq!(log.matches("stuck seat=opus").count(), 1, "{log}");
+    assert!(
+        log.contains(&format!("stuck seat=opus file={stuck_name}")),
+        "{log}"
+    );
+    assert!(
+        log.lines()
+            .any(|l| l.contains("delivered seat=opus") && l.contains(&good_key)),
+        "{log}"
+    );
+    assert!(
+        !log.lines()
+            .any(|l| l.contains("delivered seat=opus") && l.contains(&stuck_key)),
+        "the stuck key is not logged delivered: {log}"
+    );
+    let state = dstate::load_state(&dir);
+    assert_eq!(state.items[&stuck_key].phase, dstate::Phase::Staged);
+    assert_eq!(state.items[&good_key].phase, dstate::Phase::Done);
+
+    // Absent, already Posted: still not posted, phase stays Posted.
+    let mut state = dstate::load_state(&dir);
+    state.items.get_mut(&stuck_key).unwrap().phase = dstate::Phase::Posted;
+    dstate::store_state(&dir, &state).unwrap();
+    hub.ctl.lock().unwrap().marks.remove(&stuck_key);
+    let posts = n_posts(&hub.journal());
+    assert_eq!(
+        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+        Pass::Waiting
+    );
+    assert_eq!(n_posts(&hub.journal()), posts, "still not posted");
+    assert!(
+        !hub.journal().iter().any(|l| l.contains(&stuck_key)),
+        "{:?}",
+        hub.journal()
+    );
+    assert_eq!(
+        dstate::load_state(&dir).items[&stuck_key].phase,
+        dstate::Phase::Posted
+    );
+    assert!(stuck_path.exists(), "still in draining/");
+    assert_eq!(n_files(&root, "opus", "quarantine"), 0);
+}
+
+/// An old mode-000 file already `Posted` (file-name `ts` before the
+/// undelivered cutoff), on an active session, and the hub reports that
+/// key invoked: the stuck line is logged, the file is renamed into
+/// `archive/` without being read, and the key is `Done`. The same with
+/// the item already `Working` and the session reporting `thinking:
+/// true`, so `undelivered_hapi` leaves the phase `Working` until
+/// `commit_invoked`. On main the mode-000 file is quarantined and its
+/// key is dropped.
+#[test]
+fn invoked_posted_or_working_stuck_file_is_renamed_to_archive_and_marked_done() {
+    use std::os::unix::fs::PermissionsExt;
+    if skip_mode_000() {
+        return;
+    }
+    let (root, hub, mut client) = kit(&[("opus", "s1")], &["s1"]);
+    let dir = seat::seat_dir(&root, "opus");
+    let plant = |name: &str, phase: dstate::Phase| {
+        let draining = dir.join("draining");
+        std::fs::create_dir_all(&draining).unwrap();
+        let path = draining.join(name);
+        std::fs::write(&path, b"unreadable").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let key = dstate::direct_key("opus", name);
+        let mut state = dstate::DispatchState::default();
+        state.session = Some("s1".into());
+        state.items.insert(
+            key.clone(),
+            dstate::ItemState {
+                phase,
+                accepted_at: Some(seat::now_ts()),
+                working_at: None,
+            },
+        );
+        dstate::store_state(&dir, &state).unwrap();
+        key
+    };
+    let posted = "20260101T000000.000000-deadbeef.msg";
+    let key = plant(posted, dstate::Phase::Posted);
+    mark(&hub, &key, "invoked");
+    assert_eq!(
+        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+        Pass::Delivered
+    );
+    let log = log_text(&root);
+    assert!(
+        log.contains(&format!("stuck seat=opus file={posted}")),
+        "{log}"
+    );
+    assert!(!log.contains("cause=undelivered"), "{log}");
+    assert!(!dir.join("draining").join(posted).exists());
+    assert!(dir.join("archive").join(posted).exists());
+    assert_eq!(n_files(&root, "opus", "quarantine"), 0);
+    assert_eq!(
+        dstate::load_state(&dir).items[&key].phase,
+        dstate::Phase::Done
+    );
+    assert!(
+        !hub.journal().iter().any(|l| l.starts_with("POST-MSG")),
+        "archived without a post: {:?}",
+        hub.journal()
+    );
+
+    // Already Working, and the session is thinking, so the phase stays
+    // Working until commit_invoked archives the unread file.
+    hub.ctl.lock().unwrap().get_bodies.insert(
+        "s1".into(),
+        r#"{"session":{"active":true,"thinking":true,"thinkingAt":60000}}"#.into(),
+    );
+    let working = "20260101T000000.000000-cafebabe.msg";
+    let key = plant(working, dstate::Phase::Working);
+    mark(&hub, &key, "invoked");
+    let posts = n_posts(&hub.journal());
+    assert_eq!(
+        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+        Pass::Delivered
+    );
+    let log = log_text(&root);
+    assert!(
+        log.contains(&format!("stuck seat=opus file={working}")),
+        "{log}"
+    );
+    assert_eq!(log.matches("cause=undelivered").count(), 0, "{log}");
+    assert!(!dir.join("draining").join(working).exists());
+    assert!(dir.join("archive").join(working).exists());
+    assert!(dir.join("archive").join(posted).exists());
+    assert_eq!(n_files(&root, "opus", "quarantine"), 0);
+    assert_eq!(n_files(&root, "opus", "draining"), 0);
+    assert_eq!(
+        dstate::load_state(&dir).items[&key].phase,
+        dstate::Phase::Done
+    );
+    assert_eq!(n_posts(&hub.journal()), posts, "still not posted");
+}

@@ -26,6 +26,13 @@ Notable changes to this crate. Versions follow semantic versioning.
 
 ### Changed
 
+- A message that cannot be read stays in `draining/`, is named on
+  stderr, and is retried on the next read. The rest of the mail is
+  delivered in the same pass. A non-UTF-8 sender token and a missing
+  token stay bad marks, and a format or auth failure is still
+  quarantined. The one exception: an in-flight key that is `posted` or
+  `working` and that the hub reports invoked is archived without being
+  read and is not paged.
 - `seat done` checks live inbox mail before an archived copy. Per id,
   `draining/` stays first (two or more matches refused naming both;
   exactly one is the pick). Then `inbox/`: two or more `*-<id>.msg`
