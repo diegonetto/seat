@@ -321,7 +321,6 @@ pub fn done(root: &Path, caller: Option<&str>, ids: &[String], err: &mut dyn Wri
         } else if let Some((seat_name, _)) = inbox.into_iter().next() {
             seat_name
         } else if archived {
-            // Silent success only when draining and inbox are empty.
             // Archive still outranks quarantine below.
             continue;
         } else if let Some((seat_name, _)) = quarantined.into_iter().next() {
@@ -428,11 +427,8 @@ fn settle(root: &Path, owner: &str, id: &str) -> Result<Settled> {
             Err(e) => Err(e.into()),
         };
     }
-    // Inbox before archive: a live file is settled even when this seat
-    // already holds an archived copy of the id. Two or more inbox
-    // matches are refused naming each. Archive is silent success only
-    // when inbox is empty (draining was empty above), and it still
-    // outranks quarantine below.
+    // A live inbox file is settled even when this seat already holds
+    // an archived copy of the id. Archive still outranks quarantine.
     let inbox = matching(&dir, id, "inbox")?;
     if inbox.len() > 1 {
         let names = inbox
