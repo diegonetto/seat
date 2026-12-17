@@ -29,7 +29,9 @@ fn status_prints_asleep_from_the_record() {
         None,
         Some(cwd),
         vec!["/bin/sleep".into(), "30".into()],
-        Some("30m".into()), None)
+        Some("30m".into()),
+        None,
+    )
     .unwrap();
     let state = root.join("tmux.state");
     let _env = lock_env(&[
@@ -60,7 +62,10 @@ fn status_prints_asleep_from_the_record() {
         "a pane that came back outranks the sleep mark"
     );
     cmd_down(&root, &["snorlax".to_string()]).unwrap();
-    assert_eq!(status_rows(&root, &fake_tmux()).unwrap()[0].presence, "asleep");
+    assert_eq!(
+        status_rows(&root, &fake_tmux()).unwrap()[0].presence,
+        "asleep"
+    );
 }
 
 /// Presence and the mail count are separate: a live pane is
@@ -78,7 +83,9 @@ fn status_presence_and_mail_are_separate() {
         None,
         Some(cwd),
         vec!["/bin/sleep".into(), "30".into()],
-        None, None)
+        None,
+        None,
+    )
     .unwrap();
     verbs::cmd_register(&root, "quiet", "sb", None, None, vec![], None, None).unwrap();
     verbs::cmd_register(&root, "stocked", "sb", None, None, vec![], None, None).unwrap();
@@ -129,7 +136,9 @@ fn session_verbs_drive_the_fake_multiplexer() {
             None,
             Some(cwd.clone()),
             vec!["/bin/sleep".into(), "30".into()],
-            None, None)
+            None,
+            None,
+        )
         .unwrap();
     }
     let state = root.join("tmux.state");
@@ -450,8 +459,7 @@ fn attach_inherits_the_callers_terminal() {
         let mut buf = [0u8; 512];
         let mut acc = Vec::new();
         loop {
-            let n =
-                unsafe { libc::read(master, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+            let n = unsafe { libc::read(master, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
             if n <= 0 {
                 break;
             }
@@ -618,7 +626,9 @@ fn up_failure_message_pins_the_start_seat_refusal() {
         None,
         Some(cwd.clone()),
         vec!["seat-fail".to_string()],
-        None, None)
+        None,
+        None,
+    )
     .unwrap();
     let state = root.join("tmux.state");
     let _env = lock_env(&[

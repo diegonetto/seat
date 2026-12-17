@@ -411,7 +411,7 @@ pub(crate) fn try_sleep(
     // kill-then-verify tail decides a refused kill, and only a
     // cancelled sleep answers false.
     let recorded = state.pane_id.clone();
-    Ok(kill_then_verify(
+    kill_then_verify(
         root,
         seat,
         state,
@@ -419,7 +419,7 @@ pub(crate) fn try_sleep(
         &reason,
         "pane_killed=false pending=1",
         "",
-    )?)
+    )
 }
 
 /// Settle a sleep whose kill never landed: `try_sleep` records the

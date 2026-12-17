@@ -222,10 +222,7 @@ fn signal_mode_ring_once_pins_the_whole_post() {
     let hook = FakeWebhook::start();
     let cfg = WebhookConfig::mem(hook.url(), KEY.into(), None, false, None);
     let root = temp_root("signal-pin");
-    assert_eq!(
-        webhook::ring_once(&root, "kotek-grokbot", &cfg, &no_sleep).unwrap(),
-        true
-    );
+    assert!(webhook::ring_once(&root, "kotek-grokbot", &cfg, &no_sleep).unwrap());
     assert_eq!(hook.hits().len(), 1);
     pin_signal_post(&hook, 0);
 }
@@ -238,9 +235,8 @@ fn payload_fallback_ring_once_pins_the_whole_post() {
     let hook = FakeWebhook::start();
     let root = kotek_board(&hook.url());
     hq_mail(&root, "plain note", "aaaa1111", "other", false);
-    assert_eq!(
-        webhook::ring_once(&root, "kotek-grokbot", &payload_cfg(&hook.url()), &no_sleep).unwrap(),
-        true
+    assert!(
+        webhook::ring_once(&root, "kotek-grokbot", &payload_cfg(&hook.url()), &no_sleep).unwrap()
     );
     assert_eq!(hook.hits().len(), 1);
     pin_signal_post(&hook, 0);
@@ -303,10 +299,7 @@ fn payload_doorbell_ports_the_python_cases() {
 
     // carry-once: exactly one payload POST, the exact body and signature.
     let carried = hq_mail(&root, "hello Mariola", "abcdef12", "inbox", false);
-    assert_eq!(
-        webhook::ring_once(&root, seat_name, &payload_cfg(&hook.url()), &no_sleep).unwrap(),
-        true
-    );
+    assert!(webhook::ring_once(&root, seat_name, &payload_cfg(&hook.url()), &no_sleep).unwrap());
     let (headers, body) = hook.hits()[0].clone();
     // The exact serialization and field order of the Python doorbell's
     // `json.dumps(..., ensure_ascii=False, separators=(",", ":"))`.
@@ -338,9 +331,8 @@ fn payload_doorbell_ports_the_python_cases() {
         webhook::id_list(&kotek_dir(&root).join(webhook::DELIVERED_FILE)),
         ["abcdef12".to_string()]
     );
-    assert_eq!(
-        webhook::ring_once(&root, seat_name, &payload_cfg(&hook.url()), &no_sleep).unwrap(),
-        false,
+    assert!(
+        !webhook::ring_once(&root, seat_name, &payload_cfg(&hook.url()), &no_sleep).unwrap(),
         "a delivered id never rides twice"
     );
     assert_eq!(hook.hits().len(), 1);
@@ -350,10 +342,7 @@ fn payload_doorbell_ports_the_python_cases() {
     // verification: a tampered MAC never leaks; other mail gets the signal.
     let bad = hq_mail(&root, "secret", "feedface", "inbox", true);
     assert!(webhook::verified_hq_mail(&bad, &root, seat_name).is_none());
-    assert_eq!(
-        webhook::ring_once(&root, seat_name, &payload_cfg(&hook.url()), &no_sleep).unwrap(),
-        true
-    );
+    assert!(webhook::ring_once(&root, seat_name, &payload_cfg(&hook.url()), &no_sleep).unwrap());
     let signal = hook.hits()[1].1.clone();
     assert!(signal.starts_with("{\"schema_version\":1,\"seat\":\"kotek-grokbot\""));
     assert!(!signal.contains("secret") && !signal.contains("altered"));
@@ -378,15 +367,9 @@ fn payload_doorbell_ports_the_python_cases() {
     // mail must not make the bot read an attempted message twice.
     hook.ctl.lock().unwrap().status = 0;
     hook.ctl.lock().unwrap().hits.clear();
-    assert_eq!(
-        webhook::ring_once(&root, seat_name, &payload_cfg(&hook.url()), &no_sleep).unwrap(),
-        false
-    );
+    assert!(!webhook::ring_once(&root, seat_name, &payload_cfg(&hook.url()), &no_sleep).unwrap());
     hq_mail(&root, "other mail", "99999999", "other", false);
-    assert_eq!(
-        webhook::ring_once(&root, seat_name, &payload_cfg(&hook.url()), &no_sleep).unwrap(),
-        false
-    );
+    assert!(!webhook::ring_once(&root, seat_name, &payload_cfg(&hook.url()), &no_sleep).unwrap());
     assert!(hook.hits().is_empty(), "{:?}", hook.hits());
 }
 
@@ -1513,10 +1496,7 @@ fn hq_receipt_follows_each_payload_delivery_when_marked_isolated() {
     );
     cfg.url = hook.url();
     cfg.hq_ack_url = Some(hq.url()); // the receiver stands in for the ingest
-    assert_eq!(
-        webhook::ring_once(&root, "kotek-grokbot", &cfg, &no_sleep).unwrap(),
-        true
-    );
+    assert!(webhook::ring_once(&root, "kotek-grokbot", &cfg, &no_sleep).unwrap());
     assert_eq!(hook.hits().len(), 1, "the payload POST");
     assert_eq!(hq.hits().len(), 1, "exactly one receipt");
     let (headers, body) = hq.hits()[0].clone();
@@ -1542,10 +1522,7 @@ fn hq_receipt_follows_each_payload_delivery_when_marked_isolated() {
         "{headers}"
     );
     // A delivered id never rides twice, and no stray receipt follows.
-    assert_eq!(
-        webhook::ring_once(&root, "kotek-grokbot", &cfg, &no_sleep).unwrap(),
-        false
-    );
+    assert!(!webhook::ring_once(&root, "kotek-grokbot", &cfg, &no_sleep).unwrap());
     assert_eq!(hq.hits().len(), 1);
     let log = std::fs::read_to_string(root.join("dispatch.log")).unwrap_or_default();
     assert!(
@@ -1560,10 +1537,7 @@ fn hq_receipt_follows_each_payload_delivery_when_marked_isolated() {
     let mut plain = WebhookConfig::load(&kotek_dir(&root)).unwrap();
     assert!(plain.hq_ack_url.is_none(), "no marker: no receipt URL");
     plain.url = hook.url();
-    assert_eq!(
-        webhook::ring_once(&root, "kotek-grokbot", &plain, &no_sleep).unwrap(),
-        true
-    );
+    assert!(webhook::ring_once(&root, "kotek-grokbot", &plain, &no_sleep).unwrap());
     assert_eq!(hook.hits().len(), 2, "the second payload POST");
     assert_eq!(hq.hits().len(), 1, "no marker: no receipt");
 }
@@ -1589,9 +1563,8 @@ fn a_failed_hq_receipt_is_best_effort_and_never_resent_isolated() {
     ingest_env_file();
     hq_mail(&root, "uncertain receipt", "abcdef12", "inbox", false);
     let cfg = ack_cfg(&hook.url(), &hq.url());
-    assert_eq!(
+    assert!(
         webhook::ring_once(&root, "kotek-grokbot", &cfg, &no_sleep).unwrap(),
-        true,
         "the delivery stands: a failed receipt is not a failed ring"
     );
     assert_eq!(
@@ -1601,10 +1574,7 @@ fn a_failed_hq_receipt_is_best_effort_and_never_resent_isolated() {
     );
     assert_eq!(hq.hits().len(), 1, "one receipt attempt");
     // Never resent: nothing at all is sent for a delivered id.
-    assert_eq!(
-        webhook::ring_once(&root, "kotek-grokbot", &cfg, &no_sleep).unwrap(),
-        false
-    );
+    assert!(!webhook::ring_once(&root, "kotek-grokbot", &cfg, &no_sleep).unwrap());
     assert_eq!(hq.hits().len(), 1, "the failed receipt is not retried");
     // One failure line, no detail, no secrets.
     let log = std::fs::read_to_string(root.join("dispatch.log")).unwrap_or_default();
@@ -1621,10 +1591,7 @@ fn a_failed_hq_receipt_is_best_effort_and_never_resent_isolated() {
         .expect("HOME set");
     std::fs::remove_file(home.join(".config").join("bll-ingest").join("env")).unwrap();
     hq_mail(&root, "no credentials", "87654321", "inbox", false);
-    assert_eq!(
-        webhook::ring_once(&root, "kotek-grokbot", &cfg, &no_sleep).unwrap(),
-        true
-    );
+    assert!(webhook::ring_once(&root, "kotek-grokbot", &cfg, &no_sleep).unwrap());
     assert!(
         webhook::id_list(&kotek_dir(&root).join(webhook::DELIVERED_FILE))
             .contains(&"87654321".to_string()),
@@ -1751,9 +1718,8 @@ fn hq_receipt_redirect_logs_failure_without_the_secret_isolated() {
     ingest_env_file();
     hq_mail(&root, "redirected receipt", "abcdef12", "inbox", false);
     let cfg = ack_cfg(&hook.url(), &hq.url());
-    assert_eq!(
+    assert!(
         webhook::ring_once(&root, "kotek-grokbot", &cfg, &no_sleep).unwrap(),
-        true,
         "the delivery stands: a redirected receipt is not a failed ring"
     );
     assert_eq!(
@@ -1763,10 +1729,7 @@ fn hq_receipt_redirect_logs_failure_without_the_secret_isolated() {
     );
     assert_eq!(hq.hits().len(), 1, "one receipt attempt");
     assert_eq!(landed.connects(), 0, "the Location host was not contacted");
-    assert_eq!(
-        webhook::ring_once(&root, "kotek-grokbot", &cfg, &no_sleep).unwrap(),
-        false
-    );
+    assert!(!webhook::ring_once(&root, "kotek-grokbot", &cfg, &no_sleep).unwrap());
     assert_eq!(hq.hits().len(), 1, "the failed receipt is not retried");
     assert_eq!(landed.connects(), 0, "the retry did not contact Location");
     assert_eq!(hook.hits().len(), 1, "the delivered payload is not resent");
