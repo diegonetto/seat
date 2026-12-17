@@ -432,7 +432,7 @@ mod tests {
         );
         for session in ["not-bool", "no-key"] {
             let s = client.session_state(session).unwrap();
-            assert_eq!(s.active, true);
+            assert!(s.active);
             assert_eq!(s.thinking, None, "{session}: not idle either way");
         }
         assert_eq!(
@@ -443,7 +443,10 @@ mod tests {
             },
             "a 404 is no session, never a quiet one"
         );
-        assert!(client.session_state("boom").is_err(), "a GET error is an error");
+        assert!(
+            client.session_state("boom").is_err(),
+            "a GET error is an error"
+        );
         assert!(client.session_active("thinking").unwrap());
         assert!(!client.session_active("absent").unwrap());
     }

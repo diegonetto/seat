@@ -7,7 +7,9 @@ use crate::alarm;
 use crate::dispatch::{self, Pass, Waits};
 use crate::error::SeatError;
 use crate::hub::Hub;
-use crate::testutil::dispatchkit::{board_with, kit, log_text, mark, n_files, n_posts, only_key, send};
+use crate::testutil::dispatchkit::{
+    board_with, kit, log_text, mark, n_files, n_posts, only_key, send,
+};
 use crate::testutil::fakehub::FakeHub;
 use crate::testutil::fakewebhook::FakeWebhook;
 use crate::testutil::{fake_tmux, lock_env, wait_for, write_bindings};
@@ -483,7 +485,11 @@ fn commit_invoked_recreates_missing_archive_and_errors_if_blocked() {
         "source stays in draining: {err}"
     );
     assert!(dir.join("archive").is_file(), "{err}");
-    assert_ne!(state.items.get(&key).unwrap().phase, dstate::Phase::Done, "{err}");
+    assert_ne!(
+        state.items.get(&key).unwrap().phase,
+        dstate::Phase::Done,
+        "{err}"
+    );
 }
 
 /// One seat's hung hub does not delay another seat's delivery; the
@@ -1164,8 +1170,10 @@ fn old_posted_item(root: &std::path::Path, seat_name: &str, session: &str) -> St
     std::fs::create_dir_all(dir.join("draining")).unwrap();
     std::fs::rename(&fresh, dir.join("draining").join(old)).unwrap();
     let key = dstate::direct_key(seat_name, old);
-    let mut state = dstate::DispatchState::default();
-    state.session = Some(session.into());
+    let mut state = dstate::DispatchState {
+        session: Some(session.into()),
+        ..Default::default()
+    };
     state.items.insert(
         key.clone(),
         dstate::ItemState {
@@ -1378,7 +1386,11 @@ fn a_queued_read_failure_pages_with_the_error_named_isolated() {
     );
     let key = old_posted_item(&root, "opus", "s1");
     mark(&hub, &key, "queued"); // not invoked: the fact must come from the read
-    hub.ctl.lock().unwrap().fail_queued_state.insert("s1".into());
+    hub.ctl
+        .lock()
+        .unwrap()
+        .fail_queued_state
+        .insert("s1".into());
     assert!(
         dispatch::pass_seat(&root, "opus", &mut client).is_err(),
         "the delivery gate fails as today"
@@ -1556,8 +1568,10 @@ fn dispatch_state_and_alarms_survive_a_reload_isolated() {
     let root = crate::testutil::dispatchkit::board_with(&[]);
     verbs::cmd_register(&root, "alpha", "sb", None, None, Vec::new(), None, None).unwrap();
     let dir = seat::seat_dir(&root, "alpha");
-    let mut state = dstate::DispatchState::default();
-    state.session = Some("s1".into());
+    let mut state = dstate::DispatchState {
+        session: Some("s1".into()),
+        ..Default::default()
+    };
     state
         .items
         .insert("seat:alpha:x.msg".into(), Default::default());
@@ -1976,7 +1990,9 @@ fn up_and_seen(
         None,
         Some(root.display().to_string()),
         vec!["/bin/sleep".into(), "30".into()],
-        Some("30m".into()), None)
+        Some("30m".into()),
+        None,
+    )
     .unwrap();
     env.set("SEAT_FAKE_STATE", root.join("tmux.state").into_os_string());
     crate::session::cmd_up(&root, &[seat.to_string()]).unwrap();
@@ -2009,11 +2025,9 @@ fn idle_seat_sleeps_once_and_only_once() {
         ("SEAT_TMUX", OsString::from(fake_tmux())),
     ]);
     let (root, _hub, mut client) = up_and_seen(&mut env, "opus", "s1", 31, QUIET);
-    assert!(
-        crate::session::running_seats(&fake_tmux())
-            .unwrap()
-            .contains("opus")
-    );
+    assert!(crate::session::running_seats(&fake_tmux())
+        .unwrap()
+        .contains("opus"));
 
     assert_eq!(
         dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
@@ -2078,11 +2092,9 @@ fn the_idle_clock_is_the_pane_plus_the_bound_delivery() {
     dstate::store_state(&dir, &state).unwrap();
     dispatch::pass_seat(&root, "opus", &mut client).unwrap();
     assert!(dstate::load_state(&dir).asleep.is_none(), "still awake");
-    assert!(
-        crate::session::running_seats(&fake_tmux())
-            .unwrap()
-            .contains("opus")
-    );
+    assert!(crate::session::running_seats(&fake_tmux())
+        .unwrap()
+        .contains("opus"));
 
     // The same delivery 31 minutes old: past the threshold.
     let mut state = dstate::load_state(&dir);
@@ -2159,7 +2171,7 @@ fn a_bad_thinking_answer_never_sleeps() {
             "non-boolean",
             Some(r#"{"session":{"active":true,"thinking":"yes"}}"#),
         ),
-        ("404", None), // no sessions entry, no body: the fake answers 404
+        ("404", None),       // no sessions entry, no body: the fake answers 404
         ("GET error", None), // fail_get below answers 500
     ];
     for (name, body) in cases {
@@ -2210,11 +2222,9 @@ fn an_in_flight_item_never_sleeps() {
     );
     let dir = seat::seat_dir(&root, "opus");
     assert!(dstate::load_state(&dir).asleep.is_none(), "mail first");
-    assert!(
-        crate::session::running_seats(&fake_tmux())
-            .unwrap()
-            .contains("opus")
-    );
+    assert!(crate::session::running_seats(&fake_tmux())
+        .unwrap()
+        .contains("opus"));
 }
 
 /// A seat without `idle_after`, and a seat the dispatcher has never
@@ -2262,7 +2272,9 @@ fn a_seat_without_a_threshold_or_seen_pane_never_sleeps() {
         None,
         Some(root.display().to_string()),
         vec!["/bin/sleep".into(), "30".into()],
-        None, None)
+        None,
+        None,
+    )
     .unwrap();
     verbs::cmd_register(
         &root,
@@ -2271,7 +2283,9 @@ fn a_seat_without_a_threshold_or_seen_pane_never_sleeps() {
         None,
         Some(root.display().to_string()),
         vec!["/bin/sleep".into(), "30".into()],
-        Some("30m".into()), None)
+        Some("30m".into()),
+        None,
+    )
     .unwrap();
     env.set("SEAT_FAKE_STATE", root.join("tmux.state").into_os_string());
     // opus's pane is up and its clock is 31 minutes old: without the
@@ -2282,9 +2296,8 @@ fn a_seat_without_a_threshold_or_seen_pane_never_sleeps() {
         .expect("the pane is up");
     let dir = seat::seat_dir(&root, "opus");
     let mut state = dstate::load_state(&dir);
-    state.pane_seen_at = Some(
-        (chrono::Utc::now() - chrono::TimeDelta::try_minutes(31).unwrap()).to_rfc3339(),
-    );
+    state.pane_seen_at =
+        Some((chrono::Utc::now() - chrono::TimeDelta::try_minutes(31).unwrap()).to_rfc3339());
     state.pane_id = Some(live);
     dstate::store_state(&dir, &state).unwrap();
     // drowsy goes down before any pass sees its pane: with no seen
@@ -2432,7 +2445,10 @@ fn mail_to_an_asleep_seat_wakes_and_delivers_in_the_same_pass() {
         ("PATH", path_with(&kit_dir)),
         ("SEAT_KIT", OsString::from("")),
         ("SEAT_TMUX", OsString::from(fake_tmux())),
-        ("SEAT_FAKE_STATE", OsString::from(root.join("tmux.state").display().to_string())),
+        (
+            "SEAT_FAKE_STATE",
+            OsString::from(root.join("tmux.state").display().to_string()),
+        ),
     ]);
     let dir = seat::seat_dir(&root, "opus");
     dstate::store_state(
@@ -2460,12 +2476,18 @@ fn mail_to_an_asleep_seat_wakes_and_delivers_in_the_same_pass() {
     assert_eq!(state.woken.map(|w| w.key), Some(key.clone()));
     assert_eq!(n_files(&root, "opus", "archive"), 1);
     let journal = hub.journal();
-    assert!(journal.contains(&format!("POST-MSG s2 {key}")), "{journal:?}");
+    assert!(
+        journal.contains(&format!("POST-MSG s2 {key}")),
+        "{journal:?}"
+    );
     assert!(
         !journal.iter().any(|l| l.starts_with("POST-MSG s1")),
         "the dead binding is never POSTed to"
     );
-    assert!(log_text(&root).contains("wake seat=opus"), "the wake is logged");
+    assert!(
+        log_text(&root).contains("wake seat=opus"),
+        "the wake is logged"
+    );
 }
 
 /// A failed wake leaves the seat asleep with the item in the inbox:
@@ -2544,7 +2566,10 @@ fn a_failed_wake_leaves_the_seat_asleep() {
             case.name
         );
         assert_eq!(
-            (n_files(&root, "opus", "inbox"), n_files(&root, "opus", "draining")),
+            (
+                n_files(&root, "opus", "inbox"),
+                n_files(&root, "opus", "draining")
+            ),
             (1, 0),
             "{}: the item stays in the inbox",
             case.name
@@ -2826,7 +2851,9 @@ fn mail_to_an_unfinished_sleep_cancels_the_kill_and_delivers() {
         None,
         Some(root.display().to_string()),
         vec!["/bin/sleep".into(), "30".into()],
-        Some("30m".into()), None)
+        Some("30m".into()),
+        None,
+    )
     .unwrap();
     crate::session::cmd_up(&root, &["opus".to_string()]).unwrap();
     let pane_id = crate::session::live_pane_id("opus")
@@ -2962,7 +2989,9 @@ fn a_pending_sleep_never_kills_a_replacement_pane() {
         None,
         Some(root.display().to_string()),
         vec!["/bin/sleep".into(), "30".into()],
-        None, None)
+        None,
+        None,
+    )
     .unwrap();
     crate::session::cmd_up(&root, &["stay".to_string()]).unwrap();
     let dir = seat::seat_dir(&root, "opus");
@@ -3303,7 +3332,9 @@ fn the_sleep_kills_the_pane_the_mark_names_not_the_first_listed() {
         None,
         Some(root.display().to_string()),
         vec!["seat-die".into()],
-        Some("30m".into()), None)
+        Some("30m".into()),
+        None,
+    )
     .unwrap();
     env.set("SEAT_FAKE_STATE", root.join("tmux.state").into_os_string());
     assert!(crate::session::cmd_up(&root, &["opus".to_string()]).is_err());
@@ -3315,7 +3346,9 @@ fn the_sleep_kills_the_pane_the_mark_names_not_the_first_listed() {
         None,
         Some(root.display().to_string()),
         vec!["/bin/sleep".into(), "30".into()],
-        Some("30m".into()), None)
+        Some("30m".into()),
+        None,
+    )
     .unwrap();
     crate::session::cmd_up(&root, &["opus".to_string()]).unwrap();
     let live = crate::session::live_pane_id("opus")
@@ -3328,9 +3361,8 @@ fn the_sleep_kills_the_pane_the_mark_names_not_the_first_listed() {
     );
     let dir = seat::seat_dir(&root, "opus");
     let mut state = dstate::load_state(&dir);
-    state.pane_seen_at = Some(
-        (chrono::Utc::now() - chrono::TimeDelta::try_minutes(31).unwrap()).to_rfc3339(),
-    );
+    state.pane_seen_at =
+        Some((chrono::Utc::now() - chrono::TimeDelta::try_minutes(31).unwrap()).to_rfc3339());
     state.pane_id = Some(live);
     dstate::store_state(&dir, &state).unwrap();
 
@@ -3362,7 +3394,10 @@ fn the_sleep_kills_the_pane_the_mark_names_not_the_first_listed() {
         .filter(|p| p.seat == "opus")
         .map(|p| p.id)
         .collect();
-    assert!(after.is_empty(), "down took the dead listing too: {after:?}");
+    assert!(
+        after.is_empty(),
+        "down took the dead listing too: {after:?}"
+    );
 }
 
 /// When a different live pane has taken the seat at kill time — the
@@ -3438,10 +3473,7 @@ fn try_sleeps_kill_then_verify_tail_full_outputs_are_pinned() {
         let (root, _hub, mut client) = up_and_seen(&mut env, "opus", "s1", 31, QUIET);
         let dir = seat::seat_dir(&root, "opus");
         let mut st = dstate::load_state(&dir);
-        assert_eq!(
-            crate::sleep::try_sleep(&root, "opus", "s1", &mut st, &mut client).unwrap(),
-            true
-        );
+        assert!(crate::sleep::try_sleep(&root, "opus", "s1", &mut st, &mut client).unwrap());
         assert_eq!(
             masked_log(&root),
             "<ts> sleep seat=opus reason=idle 30m pane_killed=true"
@@ -3481,10 +3513,7 @@ fn try_sleeps_kill_then_verify_tail_full_outputs_are_pinned() {
         st.pane_id = Some("%0".into()); // never a live id: ids start at %1
         dstate::store_state(&dir, &st).unwrap();
         let mut st = dstate::load_state(&dir);
-        assert_eq!(
-            crate::sleep::try_sleep(&root, "opus", "s1", &mut st, &mut client).unwrap(),
-            true
-        );
+        assert!(crate::sleep::try_sleep(&root, "opus", "s1", &mut st, &mut client).unwrap());
         assert_eq!(
             masked_log(&root),
             "<ts> sleep seat=opus reason=idle 30m pane_killed=false"
@@ -3523,10 +3552,7 @@ fn try_sleeps_kill_then_verify_tail_full_outputs_are_pinned() {
         st.pane_id = Some("%0".into()); // never a live id: ids start at %1
         dstate::store_state(&dir, &st).unwrap();
         let mut st = dstate::load_state(&dir);
-        assert_eq!(
-            crate::sleep::try_sleep(&root, "opus", "s1", &mut st, &mut client).unwrap(),
-            false
-        );
+        assert!(!crate::sleep::try_sleep(&root, "opus", "s1", &mut st, &mut client).unwrap());
         assert_eq!(
             masked_log(&root),
             "<ts> sleep seat=opus reason=idle 30m cancelled=1 cause=pane-replaced"
@@ -3582,10 +3608,7 @@ fi
         stub(&root, "vanish-tmux.sh", &script);
         env.set("SEAT_TMUX", root.join("vanish-tmux.sh").into_os_string());
         let mut st = dstate::load_state(&dir);
-        assert_eq!(
-            crate::sleep::try_sleep(&root, "opus", "s1", &mut st, &mut client).unwrap(),
-            true
-        );
+        assert!(crate::sleep::try_sleep(&root, "opus", "s1", &mut st, &mut client).unwrap());
         assert_eq!(
             masked_log(&root),
             "<ts> sleep seat=opus reason=idle 30m pane_killed=false pending=1"
@@ -4127,7 +4150,9 @@ fn an_up_answer_is_held_not_retried_while_the_pane_stands() {
         None,
         Some(root.display().to_string()),
         vec!["/bin/sleep".into(), "30".into()],
-        None, None)
+        None,
+        None,
+    )
     .unwrap();
     let counter = root.join("wake-calls");
     let body = r#"
@@ -4486,7 +4511,9 @@ fn held_wake_resume_and_settle_passes_full_outputs_are_pinned() {
             None,
             Some(root.display().to_string()),
             vec!["/bin/sleep".into(), "30".into()],
-            None, None)
+            None,
+            None,
+        )
         .unwrap();
     }
     let counter = root.join("wake-calls");
@@ -4591,7 +4618,10 @@ mail stays in the inbox while the pane stands";
         state.woken.as_ref().unwrap().at.clone(),
     ];
     assert_eq!(
-        masked_state(&opus_dir, &times.iter().map(String::as_str).collect::<Vec<_>>()),
+        masked_state(
+            &opus_dir,
+            &times.iter().map(String::as_str).collect::<Vec<_>>()
+        ),
         format!(
             concat!(
                 "{{\n",
@@ -4683,7 +4713,11 @@ mail stays in the inbox while the pane stands";
         dispatch::pass_seat(&root, "cat", &mut client).unwrap(),
         Pass::Idle
     );
-    assert_eq!(masked_log(&root), after_delivery, "the quiet pass logs nothing");
+    assert_eq!(
+        masked_log(&root),
+        after_delivery,
+        "the quiet pass logs nothing"
+    );
     assert_eq!(
         std::fs::read_to_string(cat_dir.join("dispatch.json")).unwrap(),
         cat_before,
@@ -4805,7 +4839,9 @@ fn the_scan_settles_a_pending_sleep_with_no_binding_and_no_mail() {
         None,
         Some(root.display().to_string()),
         vec!["/bin/sleep".into(), "30".into()],
-        None, None)
+        None,
+        None,
+    )
     .unwrap();
     // No kit is stubbed and PATH is left alone: the cancel path never
     // wakes, so nothing in this pass consults the kit.
@@ -4930,7 +4966,11 @@ fn a_stored_working_item_returns_to_posted_when_the_session_stops_thinking() {
         dstate::Phase::Done
     );
     let item = state.items.get(&young_key).unwrap().clone();
-    assert_eq!(item.phase, dstate::Phase::Working, "the stale fact is stored");
+    assert_eq!(
+        item.phase,
+        dstate::Phase::Working,
+        "the stale fact is stored"
+    );
     assert_eq!(n_files(&root, "opus", "archive"), 1);
 
     // The session goes idle. The next pass owes nothing old, but the
@@ -5234,8 +5274,10 @@ fn stuck_inflight_key_is_kept_unposted_and_not_marked_done() {
     std::fs::write(&stuck_path, b"unreadable").unwrap();
     std::fs::set_permissions(&stuck_path, std::fs::Permissions::from_mode(0o000)).unwrap();
     let stuck_key = dstate::direct_key("opus", &stuck_name);
-    let mut state = dstate::DispatchState::default();
-    state.session = Some("s1".into());
+    let mut state = dstate::DispatchState {
+        session: Some("s1".into()),
+        ..Default::default()
+    };
     state.items.insert(
         stuck_key.clone(),
         dstate::ItemState {
@@ -5335,8 +5377,10 @@ fn invoked_posted_or_working_stuck_file_is_renamed_to_archive_and_marked_done() 
         std::fs::write(&path, b"unreadable").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
         let key = dstate::direct_key("opus", name);
-        let mut state = dstate::DispatchState::default();
-        state.session = Some("s1".into());
+        let mut state = dstate::DispatchState {
+            session: Some("s1".into()),
+            ..Default::default()
+        };
         state.items.insert(
             key.clone(),
             dstate::ItemState {

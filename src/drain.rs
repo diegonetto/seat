@@ -124,9 +124,9 @@ pub fn drain(root: &Path, seat_name: &str, out: &mut dyn Write) -> Result<()> {
 /// whether it already did this — then the direct text.
 fn write_direct(d: &ReceivedDirect, out: &mut dyn Write) -> std::io::Result<()> {
     if d.redelivery {
-        write!(
+        writeln!(
             out,
-            "[redelivery] check whether you already did this; if so, only run: seat done {}\n",
+            "[redelivery] check whether you already did this; if so, only run: seat done {}",
             d.header.id
         )?;
     }
@@ -986,7 +986,7 @@ mod tests {
                 name.ends_with(".msg")
                     && name.split_once('-').is_some_and(|(ts, _)| {
                         ts.len() == 22
-                            && ts.bytes().nth(8) == Some(b'T')
+                            && ts.as_bytes().get(8).copied() == Some(b'T')
                             && ts
                                 .bytes()
                                 .all(|b| b.is_ascii_digit() || b == b'T' || b == b'.')
@@ -1093,7 +1093,10 @@ mod tests {
         // Inside the lease nobody takes it: not a second hold...
         let (r2, text2) = hold_str(&root, "beta");
         r2.unwrap();
-        assert_eq!(text2, "", "a second --lease inside the lease prints nothing");
+        assert_eq!(
+            text2, "",
+            "a second --lease inside the lease prints nothing"
+        );
         // ...and not a plain read.
         let (r3, text3) = drain_str(&root, "beta");
         r3.unwrap();
@@ -1518,7 +1521,7 @@ mod tests {
         assert_eq!(staged.len(), 1);
         let id = id_of(&staged[0]);
 
-        done_run(&root, None, &[id.clone()]).0.unwrap();
+        done_run(&root, None, std::slice::from_ref(&id)).0.unwrap();
         assert!(msg::list_msg_dir(&dir.join("draining")).unwrap().is_empty());
         assert_eq!(msg::list_msg_dir(&dir.join("archive")).unwrap().len(), 1);
 
@@ -1601,9 +1604,14 @@ mod tests {
             "the refusal names both seats' files: {text}"
         );
         // Nothing moved.
-        assert_eq!(msg::list_msg_dir(&beta_dir.join("draining")).unwrap().len(), 2);
         assert_eq!(
-            msg::list_msg_dir(&alpha_dir.join("draining")).unwrap().len(),
+            msg::list_msg_dir(&beta_dir.join("draining")).unwrap().len(),
+            2
+        );
+        assert_eq!(
+            msg::list_msg_dir(&alpha_dir.join("draining"))
+                .unwrap()
+                .len(),
             1
         );
 
@@ -1612,8 +1620,14 @@ mod tests {
         // leaves the archived file alone.
         std::fs::copy(&staged[1], alpha_dir.join("archive").join(&name1)).unwrap();
         done_run(&root, None, &[id_of(&staged[1])]).0.unwrap();
-        assert_eq!(msg::list_msg_dir(&beta_dir.join("draining")).unwrap().len(), 1);
-        assert_eq!(msg::list_msg_dir(&beta_dir.join("archive")).unwrap().len(), 1);
+        assert_eq!(
+            msg::list_msg_dir(&beta_dir.join("draining")).unwrap().len(),
+            1
+        );
+        assert_eq!(
+            msg::list_msg_dir(&beta_dir.join("archive")).unwrap().len(),
+            1
+        );
         assert_eq!(
             msg::list_msg_dir(&alpha_dir.join("archive")).unwrap().len(),
             1
@@ -1640,7 +1654,7 @@ mod tests {
 
         // Another seat's archive: `done` used to return before inbox.
         std::fs::copy(&inbox[0], alpha.join("archive").join(&planted)).unwrap();
-        let (r, notice) = done_run(&root, None, &[id.clone()]);
+        let (r, notice) = done_run(&root, None, std::slice::from_ref(&id));
         assert_eq!(r.unwrap_err().to_string(), unread);
         assert_eq!(notice, "");
         assert!(beta.join("inbox").join(&name).is_file());
@@ -1684,7 +1698,7 @@ mod tests {
 
         let planted = format!("20200101T000000.000000-{same_id}.msg");
         std::fs::copy(&inbox[0], beta.join("archive").join(&planted)).unwrap();
-        let (r, _) = done_run(&root, None, &[same_id.clone()]);
+        let (r, _) = done_run(&root, None, std::slice::from_ref(&same_id));
         r.unwrap();
         assert!(!beta.join("inbox").join(&same_name).exists());
         assert!(beta.join("archive").join(&same_name).is_file());
@@ -1692,7 +1706,12 @@ mod tests {
         assert!(beta.join("inbox").join(&other_name).is_file());
         assert!(seat::read_meta(&beta).unwrap().last_drained.is_some());
         let log = std::fs::read_to_string(root.join("dispatch.log")).unwrap();
-        let line = log.strip_suffix('\n').unwrap().split('\n').next_back().unwrap();
+        let line = log
+            .strip_suffix('\n')
+            .unwrap()
+            .split('\n')
+            .next_back()
+            .unwrap();
         assert_eq!(
             line.split_once(' ').unwrap().1,
             format!("done seat=beta id={same_id} by=unknown")
@@ -1705,13 +1724,20 @@ mod tests {
 
         let planted_other = format!("20200101T000000.000000-{other_id}.msg");
         std::fs::copy(&inbox[1], alpha.join("archive").join(&planted_other)).unwrap();
-        done_run(&root, None, &[other_id.clone()]).0.unwrap();
+        done_run(&root, None, std::slice::from_ref(&other_id))
+            .0
+            .unwrap();
         assert!(!beta.join("inbox").join(&other_name).exists());
         assert!(beta.join("archive").join(&other_name).is_file());
         assert!(alpha.join("archive").join(&planted_other).is_file());
         assert!(msg::list_msg_dir(&beta.join("inbox")).unwrap().is_empty());
         let log = std::fs::read_to_string(root.join("dispatch.log")).unwrap();
-        let line = log.strip_suffix('\n').unwrap().split('\n').next_back().unwrap();
+        let line = log
+            .strip_suffix('\n')
+            .unwrap()
+            .split('\n')
+            .next_back()
+            .unwrap();
         assert_eq!(
             line.split_once(' ').unwrap().1,
             format!("done seat=beta id={other_id} by=unknown")
@@ -1737,7 +1763,7 @@ mod tests {
 
         std::fs::copy(&inbox[0], alpha.join("inbox").join(&name)).unwrap();
         std::fs::copy(&inbox[0], alpha.join("archive").join(&planted)).unwrap();
-        let (r, _) = done_run(&root, None, &[id.clone()]);
+        let (r, _) = done_run(&root, None, std::slice::from_ref(&id));
         assert_eq!(
             r.unwrap_err().to_string(),
             format!(
@@ -1758,17 +1784,20 @@ mod tests {
         std::fs::copy(&inbox[0], beta.join("archive").join(&planted)).unwrap();
         // `matching` lists names in filename order, the same order
         // `list_msg_dir` sorts.
-        let mut names = vec![dupe.clone(), name.clone()];
+        let mut names = [dupe.clone(), name.clone()];
         names.sort();
         let both = format!("beta/inbox/{} and beta/inbox/{}", names[0], names[1]);
-        let (r, _) = done_run(&root, None, &[id.clone()]);
+        let (r, _) = done_run(&root, None, std::slice::from_ref(&id));
         assert_eq!(
             r.unwrap_err().to_string(),
             format!("done: id {id} matches multiple inbox files: {both}")
         );
         match settle(&root, "beta", &id).unwrap() {
             Settled::Refused(reason) => {
-                assert_eq!(reason, format!("id {id} matches multiple inbox files: {both}"));
+                assert_eq!(
+                    reason,
+                    format!("id {id} matches multiple inbox files: {both}")
+                );
             }
             Settled::Archived(_) => panic!("ambiguous inbox was archived"),
             Settled::AlreadyDone => panic!("ambiguous inbox was treated as already done"),
@@ -1850,10 +1879,15 @@ mod tests {
         // `read --seat alpha --done`: the file is beta's, so the
         // trace names beta and the ack names alpha — plus one stderr
         // line naming both.
-        let (r, notice) = done_run(&root, Some("alpha"), &[id.clone()]);
+        let (r, notice) = done_run(&root, Some("alpha"), std::slice::from_ref(&id));
         r.unwrap();
         let log = std::fs::read_to_string(root.join("dispatch.log")).unwrap();
-        let line = log.strip_suffix('\n').unwrap().split('\n').next_back().unwrap();
+        let line = log
+            .strip_suffix('\n')
+            .unwrap()
+            .split('\n')
+            .next_back()
+            .unwrap();
         assert_eq!(
             line.split_once(' ').unwrap().1,
             format!("done seat=beta id={id} by=alpha"),
@@ -1872,10 +1906,15 @@ mod tests {
         r.unwrap();
         let staged2 = msg::list_msg_dir(&dir.join("draining")).unwrap();
         let id2 = id_of(&staged2[0]);
-        let (r2, notice2) = done_run(&root, None, &[id2.clone()]);
+        let (r2, notice2) = done_run(&root, None, std::slice::from_ref(&id2));
         r2.unwrap();
         let log2 = std::fs::read_to_string(root.join("dispatch.log")).unwrap();
-        let line2 = log2.strip_suffix('\n').unwrap().split('\n').next_back().unwrap();
+        let line2 = log2
+            .strip_suffix('\n')
+            .unwrap()
+            .split('\n')
+            .next_back()
+            .unwrap();
         assert_eq!(
             line2.split_once(' ').unwrap().1,
             format!("done seat=beta id={id2} by=unknown")
@@ -1919,7 +1958,11 @@ mod tests {
             let _ = tx.send((r, String::from_utf8(err).unwrap()));
         });
         std::thread::sleep(Duration::from_millis(300));
-        std::fs::rename(dir.join("inbox").join(&name), dir.join("draining").join(&name)).unwrap();
+        std::fs::rename(
+            dir.join("inbox").join(&name),
+            dir.join("draining").join(&name),
+        )
+        .unwrap();
         drop(held);
         let (r, notice) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         waiter.join().unwrap();
@@ -1930,7 +1973,12 @@ mod tests {
         assert!(msg::list_msg_dir(&dir.join("draining")).unwrap().is_empty());
         assert_eq!(msg::list_msg_dir(&dir.join("archive")).unwrap().len(), 1);
         let log = std::fs::read_to_string(root.join("dispatch.log")).unwrap();
-        let line = log.strip_suffix('\n').unwrap().split('\n').next_back().unwrap();
+        let line = log
+            .strip_suffix('\n')
+            .unwrap()
+            .split('\n')
+            .next_back()
+            .unwrap();
         assert_eq!(
             line.split_once(' ').unwrap().1,
             format!("done seat=beta id={id} by=unknown")
@@ -1959,12 +2007,20 @@ mod tests {
         .unwrap();
 
         // The delivered id retires from inbox/ with a trace line.
-        let (r, _) = done_run(&root, None, &[delivered_id.clone()]);
+        let (r, _) = done_run(&root, None, std::slice::from_ref(&delivered_id));
         r.unwrap();
-        assert_eq!(msg::list_msg_dir(&beta_dir.join("archive")).unwrap().len(), 1);
+        assert_eq!(
+            msg::list_msg_dir(&beta_dir.join("archive")).unwrap().len(),
+            1
+        );
         assert_eq!(msg::list_msg_dir(&beta_dir.join("inbox")).unwrap().len(), 1);
         let log = std::fs::read_to_string(root.join("dispatch.log")).unwrap();
-        let line = log.strip_suffix('\n').unwrap().split('\n').next_back().unwrap();
+        let line = log
+            .strip_suffix('\n')
+            .unwrap()
+            .split('\n')
+            .next_back()
+            .unwrap();
         assert_eq!(
             line.split_once(' ').unwrap().1,
             format!("done seat=beta id={delivered_id} by=unknown")
@@ -1972,7 +2028,7 @@ mod tests {
 
         // An inbox id NOT in webhook-delivered.json stays unread.
         let undelivered_id = id_of(&msg::list_msg_dir(&beta_dir.join("inbox")).unwrap()[0]);
-        let (r, _) = done_run(&root, None, &[undelivered_id.clone()]);
+        let (r, _) = done_run(&root, None, std::slice::from_ref(&undelivered_id));
         let text = r.unwrap_err().to_string();
         assert!(
             text.contains(&format!(
@@ -1990,7 +2046,7 @@ mod tests {
             format!("[\"{no_marker_id}\"]"),
         )
         .unwrap();
-        let (r, _) = done_run(&root, None, &[no_marker_id.clone()]);
+        let (r, _) = done_run(&root, None, std::slice::from_ref(&no_marker_id));
         let text = r.unwrap_err().to_string();
         assert!(
             text.contains(&format!(
@@ -1998,7 +2054,10 @@ mod tests {
             )),
             "{text}"
         );
-        assert_eq!(msg::list_msg_dir(&alpha_dir.join("inbox")).unwrap().len(), 1);
+        assert_eq!(
+            msg::list_msg_dir(&alpha_dir.join("inbox")).unwrap().len(),
+            1
+        );
     }
 
     /// A mixed command settles each id: the valid ones archive, every
@@ -2017,14 +2076,22 @@ mod tests {
         verbs::cmd_send(&root, Some("alpha"), "beta", "still unread", None).unwrap();
         let unread = id_of(&msg::list_msg_dir(&dir.join("inbox")).unwrap()[0]);
 
-        let (r, notice) = done_run(&root, None, &[good.clone(), "0000000f".into(), unread.clone()]);
+        let (r, notice) = done_run(
+            &root,
+            None,
+            &[good.clone(), "0000000f".into(), unread.clone()],
+        );
         let text = r.unwrap_err().to_string();
         // The good id archived, in command order.
         assert_eq!(msg::list_msg_dir(&dir.join("archive")).unwrap().len(), 1);
         assert!(msg::list_msg_dir(&dir.join("draining")).unwrap().is_empty());
         // Each refusal named exactly once, in command order, and
         // nowhere else: the notice sink stayed empty.
-        assert_eq!(text.matches("0000000f is not on this board").count(), 1, "{text}");
+        assert_eq!(
+            text.matches("0000000f is not on this board").count(),
+            1,
+            "{text}"
+        );
         assert_eq!(
             text.matches(&format!(
                 "id {unread} is unread in beta/inbox; read it first"
@@ -2064,7 +2131,10 @@ mod tests {
         let (r, _) = done_run(&root, None, &[beta_id.clone(), alpha_id.clone()]);
         let text = r.unwrap_err().to_string();
         // Both ids archived — the failure never ended the loop.
-        assert_eq!(msg::list_msg_dir(&beta_dir.join("archive")).unwrap().len(), 1);
+        assert_eq!(
+            msg::list_msg_dir(&beta_dir.join("archive")).unwrap().len(),
+            1
+        );
         assert_eq!(
             msg::list_msg_dir(&alpha_dir.join("archive")).unwrap().len(),
             1
@@ -2114,7 +2184,10 @@ mod tests {
         let text = r.unwrap_err().to_string();
         // The blocked id's file stayed in draining/, refused exactly
         // once.
-        assert_eq!(msg::list_msg_dir(&beta_dir.join("draining")).unwrap().len(), 1);
+        assert_eq!(
+            msg::list_msg_dir(&beta_dir.join("draining")).unwrap().len(),
+            1
+        );
         assert_eq!(text.matches(&beta_id).count(), 1, "{text}");
         assert!(text.contains("io error"), "{text}");
         // The later id settled: archived with its trace line, and the
@@ -2242,7 +2315,9 @@ mod tests {
         let (header, body) = msg::read_msg(&stuck_path).unwrap();
         assert_eq!(header.from, "alpha");
         assert_eq!(body, "from alpha");
-        assert!(msg::list_msg_dir(&beta.join("quarantine")).unwrap().is_empty());
+        assert!(msg::list_msg_dir(&beta.join("quarantine"))
+            .unwrap()
+            .is_empty());
         assert_eq!(msg::list_msg_dir(&beta.join("draining")).unwrap().len(), 2);
 
         std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -2253,7 +2328,9 @@ mod tests {
             again.directs.iter().any(|d| d.body == "from alpha"),
             "the next receive delivers alpha's mail"
         );
-        assert!(msg::list_msg_dir(&beta.join("quarantine")).unwrap().is_empty());
+        assert!(msg::list_msg_dir(&beta.join("quarantine"))
+            .unwrap()
+            .is_empty());
     }
 
     /// The same shape with chmod 000 on one staged `.msg`. On main that
@@ -2291,11 +2368,20 @@ mod tests {
         assert!(!received.unreadable);
         assert_eq!(received.stuck.len(), 1);
         assert_eq!(received.stuck[0].0, alpha_name);
-        assert!(received.stuck[0].1.contains("io error:"), "{}", received.stuck[0].1);
+        assert!(
+            received.stuck[0].1.contains("io error:"),
+            "{}",
+            received.stuck[0].1
+        );
         let stuck_path = draining.join(&alpha_name);
-        assert!(stuck_path.is_file(), "the unreadable file stays in draining/");
+        assert!(
+            stuck_path.is_file(),
+            "the unreadable file stays in draining/"
+        );
         assert!(!leased(&stuck_path));
-        assert!(msg::list_msg_dir(&beta.join("quarantine")).unwrap().is_empty());
+        assert!(msg::list_msg_dir(&beta.join("quarantine"))
+            .unwrap()
+            .is_empty());
 
         std::fs::set_permissions(&stuck_path, std::fs::Permissions::from_mode(0o600)).unwrap();
         let again = receive(&root, "beta").unwrap();
@@ -2304,7 +2390,9 @@ mod tests {
             again.directs.iter().any(|d| d.body == "from alpha"),
             "the next receive delivers the file"
         );
-        assert!(msg::list_msg_dir(&beta.join("quarantine")).unwrap().is_empty());
+        assert!(msg::list_msg_dir(&beta.join("quarantine"))
+            .unwrap()
+            .is_empty());
     }
 
     /// A dangling symlink and a directory whose name ends in `.msg`,
@@ -2332,7 +2420,9 @@ mod tests {
         assert!(stuck_names.contains(&link), "{stuck_names:?}");
         assert!(stuck_names.contains(&dirname), "{stuck_names:?}");
         assert_eq!(received.stuck.len(), 2);
-        assert!(msg::list_msg_dir(&beta.join("quarantine")).unwrap().is_empty());
+        assert!(msg::list_msg_dir(&beta.join("quarantine"))
+            .unwrap()
+            .is_empty());
 
         // The same classification, driven through `drain` so the commit
         // runs: the valid message is archived and both planted entries
@@ -2345,7 +2435,9 @@ mod tests {
         assert_eq!(err.matches("could not be read").count(), 2, "{err}");
         assert!(draining.join(link).symlink_metadata().is_ok());
         assert!(draining.join(dirname).is_dir());
-        assert!(msg::list_msg_dir(&beta.join("quarantine")).unwrap().is_empty());
+        assert!(msg::list_msg_dir(&beta.join("quarantine"))
+            .unwrap()
+            .is_empty());
         assert_eq!(msg::list_msg_dir(&beta.join("archive")).unwrap().len(), 1);
         assert_eq!(msg::list_msg_dir(&draining).unwrap().len(), 2);
     }
@@ -2368,8 +2460,13 @@ mod tests {
         assert!(!text.contains("from alpha"), "{text}");
         assert!(!err.to_string().contains("could not be read"), "{err}");
         let beta = seat::seat_dir(&root, "beta");
-        assert_eq!(msg::list_msg_dir(&beta.join("quarantine")).unwrap().len(), 1);
-        assert!(msg::list_msg_dir(&beta.join("draining")).unwrap().is_empty());
+        assert_eq!(
+            msg::list_msg_dir(&beta.join("quarantine")).unwrap().len(),
+            1
+        );
+        assert!(msg::list_msg_dir(&beta.join("draining"))
+            .unwrap()
+            .is_empty());
         assert!(msg::list_msg_dir(&beta.join("archive")).unwrap().is_empty());
     }
 
@@ -2421,7 +2518,7 @@ mod tests {
         std::fs::remove_dir_all(dir.join("archive")).unwrap();
         std::fs::write(dir.join("archive"), "not a directory").unwrap();
 
-        let (r, _) = done_run(&root, None, &[blocked_id.clone()]);
+        let (r, _) = done_run(&root, None, std::slice::from_ref(&blocked_id));
         let err = r.unwrap_err();
         assert!(err.to_string().contains(&blocked_id), "{err}");
         assert!(dir.join("draining").join(&blocked_name).is_file());
@@ -2441,7 +2538,7 @@ mod tests {
         let prior = std::fs::metadata(&dir).unwrap().permissions();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
         let settled = settle(&root, "beta", &blocked_id);
-        let (done_res, _) = done_run(&root, None, &[blocked_id.clone()]);
+        let (done_res, _) = done_run(&root, None, std::slice::from_ref(&blocked_id));
         std::fs::set_permissions(&dir, prior).unwrap();
         let settle_err = settled.unwrap_err();
         assert!(

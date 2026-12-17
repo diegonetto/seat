@@ -216,33 +216,33 @@ pub mod fakehub {
     use std::net::{TcpListener, TcpStream};
     use std::sync::{Arc, Mutex};
 
-        /// The scripted behavior: sessions (id → active, absent = 404),
-        /// exact GET bodies (id → raw JSON, overriding the active flag),
-        /// marks (localId → "queued"|"indeterminate"|"invoked"; no entry =
-        /// the hub lost it), hung sessions, banned JWTs, sessions to flip
-        /// inactive when queued-state is first asked, localIds whose
-        /// message POST answers 500, session GETs to answer 500 (the
-        /// sleep rule must read that as an error, not a quiet session),
-        /// queued-state POSTs to answer 500, each POSTed localId → text,
-        /// and sessions whose next GET alone answers inactive, the
-        /// session recorded active as that answer goes out (a same-id
-        /// resume landing right after one read).
-        #[derive(Default)]
-        pub struct HubCtl {
-            pub sessions: BTreeMap<String, bool>,
-            pub get_bodies: BTreeMap<String, String>,
-            pub marks: BTreeMap<String, String>,
-            pub hang: BTreeSet<String>,
-            pub banned_jwts: BTreeSet<String>,
-            pub flip_inactive: BTreeSet<String>,
-            pub fail_keys: BTreeSet<String>,
-            pub fail_get: BTreeSet<String>,
-            pub fail_queued_state: BTreeSet<String>,
-            pub texts: BTreeMap<String, String>,
-            pub inactive_once: BTreeSet<String>,
-            auths: usize,
-            journal: Vec<String>,
-        }
+    /// The scripted behavior: sessions (id → active, absent = 404),
+    /// exact GET bodies (id → raw JSON, overriding the active flag),
+    /// marks (localId → "queued"|"indeterminate"|"invoked"; no entry =
+    /// the hub lost it), hung sessions, banned JWTs, sessions to flip
+    /// inactive when queued-state is first asked, localIds whose
+    /// message POST answers 500, session GETs to answer 500 (the
+    /// sleep rule must read that as an error, not a quiet session),
+    /// queued-state POSTs to answer 500, each POSTed localId → text,
+    /// and sessions whose next GET alone answers inactive, the
+    /// session recorded active as that answer goes out (a same-id
+    /// resume landing right after one read).
+    #[derive(Default)]
+    pub struct HubCtl {
+        pub sessions: BTreeMap<String, bool>,
+        pub get_bodies: BTreeMap<String, String>,
+        pub marks: BTreeMap<String, String>,
+        pub hang: BTreeSet<String>,
+        pub banned_jwts: BTreeSet<String>,
+        pub flip_inactive: BTreeSet<String>,
+        pub fail_keys: BTreeSet<String>,
+        pub fail_get: BTreeSet<String>,
+        pub fail_queued_state: BTreeSet<String>,
+        pub texts: BTreeMap<String, String>,
+        pub inactive_once: BTreeSet<String>,
+        auths: usize,
+        journal: Vec<String>,
+    }
 
     pub struct FakeHub {
         pub ctl: Arc<Mutex<HubCtl>>,

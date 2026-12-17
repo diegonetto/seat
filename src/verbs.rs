@@ -21,6 +21,8 @@ pub fn cmd_init(root: &Path) -> Result<()> {
 /// updates it even when cwd and command are omitted. A token file with
 /// no meta.json is finished here: the layout is created, a new meta is
 /// written from this call, and the token bytes are left as they are.
+// The board root plus one parameter per `seat register` argument: the command sets the count.
+#[allow(clippy::too_many_arguments)]
 pub fn cmd_register(
     root: &Path,
     name: &str,

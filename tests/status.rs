@@ -13,10 +13,8 @@ impl Board {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "seat-status-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("seat-status-{tag}-{}-{nanos}", std::process::id()));
         fs::create_dir(&root).unwrap();
         Self(root)
     }
@@ -85,9 +83,7 @@ fn status_characterizes_presence_and_unchanged_files() {
     board.assert_status(0, "", "");
 
     let now = chrono::Utc::now();
-    let delivery = |session: &str, at: String| {
-        json!({"last_delivery": {"session": session, "invoked_at": at}})
-    };
+    let delivery = |session: &str, at: String| json!({"last_delivery": {"session": session, "invoked_at": at}});
     let recent = delivery("s1", (now - chrono::TimeDelta::minutes(1)).to_rfc3339());
     let mut asleep = recent.clone();
     asleep["asleep"] = json!({"at": "2026-10-23T00:00:00Z", "reason": "idle 30m"});

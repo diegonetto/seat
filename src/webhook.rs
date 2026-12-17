@@ -356,7 +356,7 @@ pub(crate) fn verified_hq_mail(path: &Path, root: &Path, seat: &str) -> Option<(
     // one: hq mail is signed over the legacy sessionless form.
     msg::verify_hmac(&token, &header, body.as_bytes(), None)
         .ok()?
-        .then(|| (header.id, body))
+        .then_some((header.id, body))
 }
 
 /// The at-most-once records (`webhook-attempted.json`,

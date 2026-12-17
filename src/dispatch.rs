@@ -22,6 +22,7 @@ use crate::seat::{self, Flock};
 use crate::sleep;
 use crate::verbs::sorted_seat_names;
 use crate::webhook;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -92,13 +93,23 @@ pub(crate) fn pass_seat(root: &Path, seat: &str, hub: &mut Hub) -> Result<Pass> 
                 alarm::clear(root, Some(seat), DISPATCH_STATE_CAUSE)?;
             } else {
                 log_line(root, "failure", seat, DISPATCH_JSON_UNPARSED);
-                alarm::fire(root, Some(seat), DISPATCH_STATE_CAUSE, DISPATCH_JSON_UNPARSED)?;
+                alarm::fire(
+                    root,
+                    Some(seat),
+                    DISPATCH_STATE_CAUSE,
+                    DISPATCH_JSON_UNPARSED,
+                )?;
                 return Ok(Pass::Blocked);
             }
         }
         Err(_) => {
             log_line(root, "failure", seat, DISPATCH_JSON_UNREADABLE);
-            alarm::fire(root, Some(seat), DISPATCH_STATE_CAUSE, DISPATCH_JSON_UNREADABLE)?;
+            alarm::fire(
+                root,
+                Some(seat),
+                DISPATCH_STATE_CAUSE,
+                DISPATCH_JSON_UNREADABLE,
+            )?;
             return Ok(Pass::Blocked);
         }
     }
@@ -620,11 +631,12 @@ pub(crate) fn run(root: &Path, once: bool, stop: &Arc<AtomicBool>, waits: Waits)
                 Ok(cfg) => {
                     let mut live = live.lock().unwrap();
                     for seat in hapi_seats {
-                        if !live.contains_key(&seat) {
-                            let (r, name, s) = (root.to_path_buf(), seat.clone(), Arc::clone(stop));
+                        if let Entry::Vacant(e) = live.entry(seat) {
+                            let (r, name, s) =
+                                (root.to_path_buf(), e.key().clone(), Arc::clone(stop));
                             let c = cfg.clone();
                             let h = std::thread::spawn(move || worker_loop(r, name, c, s, waits));
-                            live.insert(seat, h);
+                            e.insert(h);
                         }
                     }
                 }

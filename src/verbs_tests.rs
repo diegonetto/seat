@@ -15,8 +15,7 @@ use crate::verbs::{
 use crate::{drain, msg, seat};
 
 fn setup() -> std::path::PathBuf {
-    let root = temp_board("verbs");
-    root
+    temp_board("verbs")
 }
 
 #[test]
@@ -29,7 +28,9 @@ fn register_writes_meta_and_token() {
         Some("glm".into()),
         None,
         Vec::new(),
-        None, None)
+        None,
+        None,
+    )
     .unwrap();
     let dir = seat::seat_dir(&root, "alpha");
     let meta = seat::read_meta(&dir).unwrap();
@@ -133,7 +134,17 @@ fn duplicate_register_keeps_token_and_inbox() {
     let inbox_before = msg::list_msg_dir(&dir.join("inbox")).unwrap();
 
     // Duplicate register succeeds and touches nothing.
-    cmd_register(&root, "alpha", "other-harness", None, None, Vec::new(), None, None).unwrap();
+    cmd_register(
+        &root,
+        "alpha",
+        "other-harness",
+        None,
+        None,
+        Vec::new(),
+        None,
+        None,
+    )
+    .unwrap();
 
     assert_eq!(
         std::fs::read_to_string(seat::token_path(&dir)).unwrap(),
@@ -203,7 +214,9 @@ fn register_stores_launch_fields_new_seat() {
         None,
         Some(cwd.clone()),
         vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
-        None, None)
+        None,
+        None,
+    )
     .unwrap();
     let meta = seat::read_meta(&seat::seat_dir(&root, "runner")).unwrap();
     assert_eq!(meta.cwd.as_deref(), Some(cwd.as_str()));
@@ -222,8 +235,7 @@ fn register_stores_launch_fields_new_seat() {
     let meta = seat::read_meta(&seat::seat_dir(&root, "mailbox")).unwrap();
     assert_eq!(meta.cwd, None);
     assert_eq!(meta.cmd, None);
-    let raw =
-        std::fs::read_to_string(seat::meta_path(&seat::seat_dir(&root, "mailbox"))).unwrap();
+    let raw = std::fs::read_to_string(seat::meta_path(&seat::seat_dir(&root, "mailbox"))).unwrap();
     assert!(!raw.contains("\"cwd\""), "{raw}");
     assert!(!raw.contains("\"cmd\""), "{raw}");
 }
@@ -242,7 +254,9 @@ fn relative_or_empty_cwd_writes_nothing() {
                 None,
                 Some(bad.to_string()),
                 vec!["/bin/sleep".into(), "1".into()],
-                None, None),
+                None,
+                None
+            ),
             Err(SeatError::BadCwd(_))
         ));
     }
@@ -260,7 +274,9 @@ fn relative_or_empty_cwd_writes_nothing() {
         None,
         Some(cwd.clone()),
         vec!["/bin/sleep".into(), "30".into()],
-        None, None)
+        None,
+        None,
+    )
     .unwrap();
     let dir = seat::seat_dir(&root, "alpha");
     let before = std::fs::read_to_string(seat::meta_path(&dir)).unwrap();
@@ -273,7 +289,9 @@ fn relative_or_empty_cwd_writes_nothing() {
             None,
             Some("relative/path".to_string()),
             vec!["/bin/sleep".into(), "9".into()],
-            None, None),
+            None,
+            None
+        ),
         Err(SeatError::BadCwd(_))
     ));
     assert_eq!(
@@ -301,7 +319,9 @@ fn duplicate_register_keeps_token_mail_and_omitted_launch() {
         None,
         Some(cwd.clone()),
         vec!["/bin/sleep".into(), "30".into()],
-        None, None)
+        None,
+        None,
+    )
     .unwrap();
     cmd_register(&root, "box", "sb", None, None, Vec::new(), None, None).unwrap();
     cmd_send(&root, Some("run"), "box", "kept", None).unwrap();
@@ -316,7 +336,9 @@ fn duplicate_register_keeps_token_mail_and_omitted_launch() {
         None,
         Some(cwd.clone()),
         vec!["/bin/sleep".into(), "5".into()],
-        None, None)
+        None,
+        None,
+    )
     .unwrap();
     assert_eq!(
         std::fs::read(seat::token_path(&dir)).unwrap(),
@@ -344,7 +366,9 @@ fn duplicate_register_keeps_token_mail_and_omitted_launch() {
         None,
         None,
         vec!["/bin/sleep".into(), "9".into()],
-        None, None)
+        None,
+        None,
+    )
     .unwrap();
     cmd_register(&root, "box", "sb", None, None, Vec::new(), None, None).unwrap();
     let meta = seat::read_meta(&dir).unwrap();
@@ -376,7 +400,9 @@ fn reregister_changes_only_passed_launch_fields() {
         None,
         Some(cwd.clone()),
         vec!["/bin/sleep".into(), "5".into()],
-        None, None)
+        None,
+        None,
+    )
     .unwrap();
     let dir = seat::seat_dir(&root, "alpha");
 
@@ -396,7 +422,9 @@ fn reregister_changes_only_passed_launch_fields() {
         None,
         None,
         vec!["/bin/sleep".into(), "9".into()],
-        None, None)
+        None,
+        None,
+    )
     .unwrap();
     let meta = seat::read_meta(&dir).unwrap();
     assert_eq!(meta.cwd.as_deref(), Some(cwd.as_str()));
@@ -415,7 +443,9 @@ fn reregister_changes_only_passed_launch_fields() {
         None,
         Some(other.clone()),
         Vec::new(),
-        None, None)
+        None,
+        None,
+    )
     .unwrap();
     let meta = seat::read_meta(&dir).unwrap();
     assert_eq!(meta.cwd.as_deref(), Some(other.as_str()));
@@ -450,7 +480,9 @@ fn register_stores_keeps_and_updates_idle_after() {
         None,
         None,
         Vec::new(),
-        Some("30m".into()), None)
+        Some("30m".into()),
+        None,
+    )
     .unwrap();
     assert_eq!(
         seat::read_meta(&dir).unwrap().idle_after.as_deref(),
@@ -463,7 +495,9 @@ fn register_stores_keeps_and_updates_idle_after() {
         None,
         None,
         vec!["/bin/sleep".into(), "9".into()],
-        None, None)
+        None,
+        None,
+    )
     .unwrap();
     assert_eq!(
         seat::read_meta(&dir).unwrap().idle_after.as_deref(),
@@ -479,7 +513,9 @@ fn register_stores_keeps_and_updates_idle_after() {
         None,
         None,
         Vec::new(),
-        Some("2h".into()), None)
+        Some("2h".into()),
+        None,
+    )
     .unwrap();
     assert_eq!(
         seat::read_meta(&dir).unwrap().idle_after.as_deref(),
@@ -501,14 +537,32 @@ fn register_stores_keeps_and_updates_idle_after() {
     ] {
         assert!(
             matches!(
-                cmd_register(&root, "alpha", "sb", None, None, Vec::new(), Some(bad.into()), None),
+                cmd_register(
+                    &root,
+                    "alpha",
+                    "sb",
+                    None,
+                    None,
+                    Vec::new(),
+                    Some(bad.into()),
+                    None
+                ),
                 Err(SeatError::BadIdleAfter(_))
             ),
             "{bad} must be refused"
         );
         assert!(
             matches!(
-                cmd_register(&root, "fresh", "sb", None, None, Vec::new(), Some(bad.into()), None),
+                cmd_register(
+                    &root,
+                    "fresh",
+                    "sb",
+                    None,
+                    None,
+                    Vec::new(),
+                    Some(bad.into()),
+                    None
+                ),
                 Err(SeatError::BadIdleAfter(_))
             ),
             "{bad} refused for a new seat too"
@@ -661,12 +715,8 @@ fn duplicate_register_pins_the_complete_rewrite_on_every_combination() {
             last_drained: None,
             cwd: Some(if pass_cwd { cwd1.clone() } else { cwd0.clone() }),
             cmd: Some(if pass_cmd { cmd1.clone() } else { cmd0.clone() }),
-            idle_after: Some(
-                if pass_idle { "2h" } else { "30m" }.to_string(),
-            ),
-            mail_limit: Some(
-                if pass_limit { "45m" } else { "90m" }.to_string(),
-            ),
+            idle_after: Some(if pass_idle { "2h" } else { "30m" }.to_string()),
+            mail_limit: Some(if pass_limit { "45m" } else { "90m" }.to_string()),
         };
         let canon = serde_json::to_string_pretty(&expected).unwrap();
         assert_eq!(
@@ -786,8 +836,7 @@ fn unbound_explicit_from_is_unchanged() {
         Some("sid-adhoc"),
     )
     .unwrap();
-    let messages =
-        msg::list_msg_dir(&seat::seat_dir(&root, "bll-factory").join("inbox")).unwrap();
+    let messages = msg::list_msg_dir(&seat::seat_dir(&root, "bll-factory").join("inbox")).unwrap();
     assert_eq!(messages.len(), 2);
     let (header, _) = msg::read_msg(messages.last().unwrap()).unwrap();
     assert_eq!(header.from, "alpha");
@@ -1109,14 +1158,32 @@ fn register_stores_keeps_and_updates_mail_limit() {
     for bad in ["30", "m", "1.5h", "10d", "9223372036854775808m"] {
         assert!(
             matches!(
-                cmd_register(&root, "alpha", "sb", None, None, Vec::new(), None, Some(bad.into())),
+                cmd_register(
+                    &root,
+                    "alpha",
+                    "sb",
+                    None,
+                    None,
+                    Vec::new(),
+                    None,
+                    Some(bad.into())
+                ),
                 Err(SeatError::BadMailLimit(_))
             ),
             "{bad} must be refused"
         );
         assert!(
             matches!(
-                cmd_register(&root, "fresh", "sb", None, None, Vec::new(), None, Some(bad.into())),
+                cmd_register(
+                    &root,
+                    "fresh",
+                    "sb",
+                    None,
+                    None,
+                    Vec::new(),
+                    None,
+                    Some(bad.into())
+                ),
                 Err(SeatError::BadMailLimit(_))
             ),
             "{bad} refused for a new seat too"
@@ -1165,7 +1232,10 @@ fn read_exits_nonzero_and_names_each_stuck_file_after_printing_the_rest() {
     let err = drain::drain(&root, "beta", &mut buf).unwrap_err();
     let text = String::from_utf8(buf).unwrap();
     assert!(text.contains("readable body"), "{text}");
-    assert!(!text.contains("stuck one") && !text.contains("stuck two"), "{text}");
+    assert!(
+        !text.contains("stuck one") && !text.contains("stuck two"),
+        "{text}"
+    );
     let err_text = err.to_string();
     let beta = seat::seat_dir(&root, "beta");
     for name in &stuck_names {
@@ -1179,9 +1249,15 @@ fn read_exits_nonzero_and_names_each_stuck_file_after_printing_the_rest() {
         );
         assert!(beta.join("draining").join(name).exists(), "{name}");
     }
-    assert_eq!(err_text.matches("could not be read").count(), 2, "{err_text}");
+    assert_eq!(
+        err_text.matches("could not be read").count(),
+        2,
+        "{err_text}"
+    );
     assert_eq!(msg::list_msg_dir(&beta.join("archive")).unwrap().len(), 1);
-    assert!(msg::list_msg_dir(&beta.join("quarantine")).unwrap().is_empty());
+    assert!(msg::list_msg_dir(&beta.join("quarantine"))
+        .unwrap()
+        .is_empty());
 
     // `--lease`: one stuck file is made readable again and leased;
     // the other is still named, and it is not leased.
@@ -1204,9 +1280,15 @@ fn read_exits_nonzero_and_names_each_stuck_file_after_printing_the_rest() {
     );
     assert!(err_text.contains("could not be read"), "{err_text}");
     assert!(err_text.contains("left for the next read"), "{err_text}");
-    assert_eq!(err_text.matches("could not be read").count(), 1, "{err_text}");
+    assert_eq!(
+        err_text.matches("could not be read").count(),
+        1,
+        "{err_text}"
+    );
     assert!(drain::leased(&beta.join("draining").join(&deliver)));
     assert!(!drain::leased(&beta.join("draining").join(&still)));
     assert!(beta.join("draining").join(&still).exists());
-    assert!(msg::list_msg_dir(&beta.join("quarantine")).unwrap().is_empty());
+    assert!(msg::list_msg_dir(&beta.join("quarantine"))
+        .unwrap()
+        .is_empty());
 }
