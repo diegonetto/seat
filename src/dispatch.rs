@@ -22,6 +22,7 @@ use crate::seat::{self, Flock};
 use crate::sleep;
 use crate::verbs::sorted_seat_names;
 use crate::webhook;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -630,7 +631,7 @@ pub(crate) fn run(root: &Path, once: bool, stop: &Arc<AtomicBool>, waits: Waits)
                 Ok(cfg) => {
                     let mut live = live.lock().unwrap();
                     for seat in hapi_seats {
-                        if let std::collections::btree_map::Entry::Vacant(e) = live.entry(seat) {
+                        if let Entry::Vacant(e) = live.entry(seat) {
                             let (r, name, s) =
                                 (root.to_path_buf(), e.key().clone(), Arc::clone(stop));
                             let c = cfg.clone();
