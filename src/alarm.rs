@@ -59,10 +59,9 @@ fn store(root: &Path, fired: &Fired) -> Result<()> {
 /// `<root>/alarm-seat`, trimmed. An absent or empty file means the
 /// alarm is the log line only.
 fn alarm_seat(root: &Path) -> Option<String> {
-    std::fs::read_to_string(root.join(ALARM_SEAT_FILE))
+    crate::webhook::private_line(&root.join(ALARM_SEAT_FILE))
         .ok()
-        .and_then(|raw| raw.lines().next().map(|l| l.trim().to_string()))
-        .filter(|l| !l.is_empty())
+        .flatten()
 }
 
 /// Fire once per cause: the first occurrence writes one `alarm` log

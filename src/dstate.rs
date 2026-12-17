@@ -135,8 +135,42 @@ pub struct DispatchState {
     pub(crate) stuck_logged: BTreeSet<StuckLogged>,
 }
 
+/// What one read of a seat's `dispatch.json` found.
+#[derive(Debug)]
+pub(crate) enum StateProbe {
+    /// No file (`NotFound`).
+    Missing,
+    /// The file read and parsed.
+    /// Boxed: the state is large beside the other arms.
+    Parsed(Box<DispatchState>),
+    /// The file read but is not UTF-8 or does not parse.
+    Unparsed,
+    /// The file is present and the read failed.
+    Unreadable,
+}
+
+/// One read of `dispatch.json`, classified: the dispatcher's pass
+/// chooses its alarm and keeps the state from the same read.
+pub(crate) fn probe_state(dir: &Path) -> StateProbe {
+    match std::fs::read(dir.join(STATE_FILE)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => StateProbe::Missing,
+        Err(_) => StateProbe::Unreadable,
+        Ok(bytes) => std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<DispatchState>(raw).ok())
+            .map_or(StateProbe::Unparsed, |state| {
+                StateProbe::Parsed(Box::new(state))
+            }),
+    }
+}
+
+/// The parsed state, or the default for a missing, unreadable or
+/// unparsed file.
 pub fn load_state(dir: &Path) -> DispatchState {
-    seat::read_json(&dir.join(STATE_FILE)).unwrap_or_default()
+    match probe_state(dir) {
+        StateProbe::Parsed(state) => *state,
+        _ => DispatchState::default(),
+    }
 }
 
 /// Atomic state write (see `seat::atomic_write_json`).
@@ -235,5 +269,32 @@ pub(crate) fn log_line(root: &Path, kind: &str, seat: &str, rest: &str) {
         .open(root.join(LOG_FILE))
     {
         let _ = writeln!(f, "{} {kind} seat={seat} {rest}", seat::now_ts());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_state_names_each_kind_of_dispatch_json() {
+        let dir = crate::testutil::temp_board("probe-state");
+        let file = dir.join(STATE_FILE);
+        assert!(matches!(probe_state(&dir), StateProbe::Missing));
+
+        std::fs::write(&file, "{}").unwrap();
+        assert!(matches!(probe_state(&dir), StateProbe::Parsed(_)));
+
+        std::fs::write(&file, "not json").unwrap();
+        assert!(matches!(probe_state(&dir), StateProbe::Unparsed));
+        // Invalid UTF-8 is a file that read and did not parse, not an
+        // unreadable one.
+        std::fs::write(&file, [0xff, 0xfe, b'{', b'}']).unwrap();
+        assert!(matches!(probe_state(&dir), StateProbe::Unparsed));
+        assert!(load_state(&dir).items.is_empty());
+
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(matches!(probe_state(&dir), StateProbe::Unreadable));
     }
 }
