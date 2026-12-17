@@ -69,13 +69,10 @@ impl Bindings {
     /// including a schema that does not match — means no bindings,
     /// never an error.
     pub fn load(root: &Path) -> Bindings {
-        let parsed: BindingsFile = match crate::seat::read_json(&root.join(BINDINGS_FILE)) {
-            Some(f) => f,
-            None => return Bindings::default(),
+        let parsed = match crate::seat::read_json::<BindingsFile>(&root.join(BINDINGS_FILE)) {
+            Some(f) if f.schema_version == 1 => f,
+            _ => return Bindings::default(),
         };
-        if parsed.schema_version != 1 {
-            return Bindings::default();
-        }
         Bindings {
             seats: parsed
                 .seats

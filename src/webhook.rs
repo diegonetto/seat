@@ -312,9 +312,7 @@ fn file_id(name: &str) -> &str {
 /// seat to the hapi worker or leave it to read when it chooses.
 pub(crate) fn still_webhook(root: &Path, seat_name: &str) -> bool {
     !Bindings::load(root).contains(seat_name)
-        && seat::seat_dir(root, seat_name)
-            .join(URL_FILE)
-            .is_file()
+        && seat::seat_dir(root, seat_name).join(URL_FILE).is_file()
 }
 
 fn now_utc() -> String {
@@ -406,10 +404,8 @@ pub(crate) fn ring_once(
         return ring_signal(cfg, seat, sleeper);
     }
     let dir = seat::seat_dir(root, seat);
-    let (attempted_path, delivered_path) = (
-        dir.join("webhook-attempted.json"),
-        dir.join(DELIVERED_FILE),
-    );
+    let (attempted_path, delivered_path) =
+        (dir.join("webhook-attempted.json"), dir.join(DELIVERED_FILE));
     let mut attempted = id_list(&attempted_path);
     let mut delivered = id_list(&delivered_path);
     let seen: BTreeSet<String> = attempted.iter().chain(delivered.iter()).cloned().collect();
@@ -561,9 +557,7 @@ pub(crate) fn ring_pass(
     let now = chrono::Utc::now();
     let present = present_files(&seat::seat_dir(root, seat));
     let delivered: BTreeSet<String> = if cfg.payload_mode {
-        id_list(&dir.join(DELIVERED_FILE))
-            .into_iter()
-            .collect()
+        id_list(&dir.join(DELIVERED_FILE)).into_iter().collect()
     } else {
         BTreeSet::new()
     };
