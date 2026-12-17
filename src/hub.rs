@@ -38,10 +38,6 @@ pub fn base_url(host: &str, port: u16) -> String {
 }
 
 impl HubConfig {
-    fn settings(path: &Path) -> Option<SettingsFile> {
-        Some(serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?)
-    }
-
     /// Each value comes from its own override or its own field,
     /// independently: a settings file holding only `cliApiToken`
     /// never discards the address, and one holding only the port
@@ -51,7 +47,8 @@ impl HubConfig {
         env_base: Option<&str>,
         env_token: Option<&str>,
     ) -> Result<HubConfig> {
-        let file = Self::settings(&home.join(".hapi").join("settings.json"));
+        let file =
+            crate::seat::read_json::<SettingsFile>(&home.join(".hapi").join("settings.json"));
         let pick = |env: Option<&str>, from_file: Option<String>| {
             env.filter(|s| !s.is_empty())
                 .map(str::to_string)

@@ -237,6 +237,15 @@ pub(crate) fn atomic_write_json(path: &Path, mut json: String) -> Result<()> {
     atomic_write_private(path, json.as_bytes())
 }
 
+/// The read side of `atomic_write_json`: the file parsed as `T`, or
+/// None when it is missing, unreadable or does not parse. Each caller
+/// keeps its own ending — a default, an `Option`, or its own check of
+/// what parsed (`webhook::id_list`'s ids, `Bindings::load`'s schema).
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
 /// Write meta.json atomically. This takes no lock; the locked
 /// read-modify-write is `update_meta`.
 pub fn write_meta(dir: &Path, meta: &Meta) -> Result<()> {
@@ -292,13 +301,12 @@ pub fn read_meta_named(root: &Path, name: &str) -> Result<Meta> {
 mod tests {
     use super::*;
     use crate::board;
-    use crate::testutil::temp_root;
+    use crate::testutil::{temp_board, temp_root};
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn create_builds_layout() {
-        let root = temp_root("seat-create");
-        board::init(&root).unwrap();
+        let root = temp_board("seat-create");
         let dir = create(&root, "alpha").unwrap();
         assert_eq!(dir, root.join("seats").join("alpha"));
         for sub in SUBDIRS {
@@ -322,10 +330,29 @@ mod tests {
         );
     }
 
+    /// `read_json` is the file parsed, or None: a missing file, a
+    /// directory in its place, and bytes that do not parse as `T` all
+    /// read as None, never an error.
+    #[test]
+    fn read_json_is_the_parsed_file_or_none() {
+        let root = temp_root("seat-read-json");
+        let path = root.join("ids.json");
+        assert_eq!(read_json::<Vec<String>>(&path), None);
+        atomic_write_json(&path, r#"["a","b"]"#.into()).unwrap();
+        assert_eq!(
+            read_json::<Vec<String>>(&path),
+            Some(vec!["a".to_string(), "b".to_string()])
+        );
+        std::fs::write(&path, "{not json").unwrap();
+        assert_eq!(read_json::<Vec<String>>(&path), None);
+        std::fs::write(&path, r#"{"a":1}"#).unwrap();
+        assert_eq!(read_json::<Vec<String>>(&path), None);
+        assert_eq!(read_json::<Vec<String>>(&root), None);
+    }
+
     #[test]
     fn old_keys_are_ignored_on_read_and_never_written() {
-        let root = temp_root("seat-meta");
-        board::init(&root).unwrap();
+        let root = temp_board("seat-meta");
         let dir = create(&root, "alpha").unwrap();
         // Keys this struct no longer has, such as the retired
         // `lifecycle` and `session`, parse and are dropped on the next
@@ -350,8 +377,7 @@ mod tests {
 
     #[test]
     fn write_meta_pins_the_full_file_bytes() {
-        let root = temp_root("seat-meta-bytes");
-        board::init(&root).unwrap();
+        let root = temp_board("seat-meta-bytes");
         let dir = create(&root, "alpha").unwrap();
         write_meta(
             &dir,
@@ -393,8 +419,7 @@ mod tests {
     /// to parse, and a rewrite that still omits it changes nothing.
     #[test]
     fn meta_without_mail_limit_keeps_its_bytes() {
-        let root = temp_root("seat-meta-no-limit");
-        board::init(&root).unwrap();
+        let root = temp_board("seat-meta-no-limit");
         let dir = create(&root, "alpha").unwrap();
         let old = concat!(
             "{\n",
@@ -412,8 +437,7 @@ mod tests {
 
     #[test]
     fn meta_launch_fields_round_trip_and_stay_absent() {
-        let root = temp_root("seat-launch-meta");
-        board::init(&root).unwrap();
+        let root = temp_board("seat-launch-meta");
         let dir = create(&root, "alpha").unwrap();
         // Absent launch fields are omitted from the file, and a meta
         // written without them parses unchanged.
@@ -454,8 +478,7 @@ mod tests {
 
     #[test]
     fn corrupt_meta_is_named_error_no_ghost() {
-        let root = temp_root("seat-corrupt");
-        board::init(&root).unwrap();
+        let root = temp_board("seat-corrupt");
         let dir = create(&root, "alpha").unwrap();
         std::fs::write(meta_path(&dir), "{ nope").unwrap();
         assert!(matches!(
@@ -474,8 +497,7 @@ mod tests {
     }
 
     fn locked_root(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-        let root = temp_root(tag);
-        board::init(&root).unwrap();
+        let root = temp_board(tag);
         let dir = create(&root, "alpha").unwrap();
         write_meta(
             &dir,

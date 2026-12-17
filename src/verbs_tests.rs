@@ -7,16 +7,15 @@
 //! nothing; a last-seen stamp that fails after a published message
 //! still returns Ok.
 use crate::error::SeatError;
-use crate::testutil::temp_root;
+use crate::testutil::temp_board;
 use crate::verbs::{
     cmd_register, cmd_reset, cmd_send, cmd_send_with, send, send_with, sender_token,
     touch_last_seen,
 };
-use crate::{board, drain, msg, seat};
+use crate::{drain, msg, seat};
 
 fn setup() -> std::path::PathBuf {
-    let root = temp_root("verbs");
-    board::init(&root).unwrap();
+    let root = temp_board("verbs");
     root
 }
 
@@ -686,8 +685,7 @@ fn duplicate_register_pins_the_complete_rewrite_on_every_combination() {
 /// The identity-rule board: inbox, a bound seat, and an ordinary
 /// seat, with bindings tying the bound seat to a session id.
 fn identity_setup() -> std::path::PathBuf {
-    let root = temp_root("verbs-identity");
-    board::init(&root).unwrap();
+    let root = temp_board("verbs-identity");
     for name in ["alpha", "inbox", "opus-main", "bll-factory"] {
         cmd_register(&root, name, "sb", None, None, Vec::new(), None, None).unwrap();
     }
@@ -831,8 +829,7 @@ fn unbound_omitted_from_to_a_non_factory_seat_is_refused() {
     let err = cmd_send(&root, None, "alpha", "no diego here", Some("sid-adhoc")).unwrap_err();
     assert!(matches!(err, SeatError::Identity(_)), "{err}");
     // No bindings file at all: no seat is a factory seat.
-    let bare = temp_root("verbs-identity-bare");
-    board::init(&bare).unwrap();
+    let bare = temp_board("verbs-identity-bare");
     for name in ["alpha", "inbox"] {
         cmd_register(&bare, name, "sb", None, None, Vec::new(), None, None).unwrap();
     }

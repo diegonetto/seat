@@ -125,6 +125,14 @@ pub fn temp_root(tag: &str) -> PathBuf {
     dir
 }
 
+/// A temp root with the board initialised: `temp_root` then
+/// `board::init`, the opening of every test that needs a board.
+pub fn temp_board(tag: &str) -> PathBuf {
+    let root = temp_root(tag);
+    crate::board::init(&root).unwrap();
+    root
+}
+
 /// Constitution guard: a test root must never be the default (possibly
 /// live) board location.
 pub fn assert_throwaway(root: &std::path::Path) {
@@ -549,9 +557,9 @@ pub mod fakewebhook {
 /// fake hub, client) and the small readers the cases use.
 pub mod dispatchkit {
     use super::fakehub::FakeHub;
-    use super::{temp_root, write_bindings};
+    use super::{temp_board, write_bindings};
     use crate::hub::Hub;
-    use crate::{board, dstate, msg, seat, verbs};
+    use crate::{dstate, msg, seat, verbs};
     use std::path::{Path, PathBuf};
 
     /// A hapi-bound board, a fake hub with the given active sessions,
@@ -571,8 +579,7 @@ pub mod dispatchkit {
 
     /// A board whose seats are hapi-bound to the given session ids.
     pub fn board_with(seats: &[(&str, &str)]) -> PathBuf {
-        let root = temp_root("dispatch");
-        board::init(&root).unwrap();
+        let root = temp_board("dispatch");
         for (seat, _) in seats {
             verbs::cmd_register(&root, seat, "sb", None, None, Vec::new(), None, None).unwrap();
         }

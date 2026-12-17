@@ -136,10 +136,7 @@ pub struct DispatchState {
 }
 
 pub fn load_state(dir: &Path) -> DispatchState {
-    std::fs::read_to_string(dir.join(STATE_FILE))
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+    seat::read_json(&dir.join(STATE_FILE)).unwrap_or_default()
 }
 
 /// Atomic state write (see `seat::atomic_write_json`).
