@@ -67,7 +67,7 @@ pub(crate) struct WebhookConfig {
 }
 
 /// The first line of a config file, trimmed (None when absent/empty).
-fn private_line(path: &Path) -> Result<Option<String>> {
+pub(crate) fn private_line(path: &Path) -> Result<Option<String>> {
     match std::fs::read_to_string(path) {
         Ok(raw) => Ok(raw
             .lines()

@@ -11,8 +11,8 @@ use crate::backoff::SLICE;
 use crate::board;
 use crate::drain::{self, Received};
 use crate::dstate::{
-    direct_key, direct_text, key_base, load_state, log_line, next_delivery_key, store_state,
-    DispatchState, ItemState, LastDelivery, Phase, StuckLogged,
+    direct_key, direct_text, key_base, load_state, log_line, next_delivery_key, probe_state,
+    store_state, DispatchState, ItemState, LastDelivery, Phase, StateProbe, StuckLogged,
 };
 use crate::error::{Result, SeatError};
 use crate::hub::{Hub, HubConfig};
@@ -77,32 +77,30 @@ pub(crate) enum Pass {
 pub(crate) fn pass_seat(root: &Path, seat: &str, hub: &mut Hub) -> Result<Pass> {
     let dir = seat::seat_dir(root, seat);
     // `load_state` maps a read or parse error to the default state, and
-    // a pass on that default can archive the mail. A missing file, and
+    // a pass on that default can archive the mail, so the pass reads
+    // the file once here and keeps what it parsed. A missing file, and
     // a file that parses, clears the latch so the next breakage alarms
     // again.
-    match std::fs::read(dir.join("dispatch.json")) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+    let mut state = match probe_state(&dir) {
+        StateProbe::Missing => {
             alarm::clear(root, Some(seat), DISPATCH_STATE_CAUSE)?;
+            DispatchState::default()
         }
-        Ok(bytes) => {
-            let parses = std::str::from_utf8(&bytes)
-                .ok()
-                .and_then(|raw| serde_json::from_str::<DispatchState>(raw).ok())
-                .is_some();
-            if parses {
-                alarm::clear(root, Some(seat), DISPATCH_STATE_CAUSE)?;
-            } else {
-                log_line(root, "failure", seat, DISPATCH_JSON_UNPARSED);
-                alarm::fire(
-                    root,
-                    Some(seat),
-                    DISPATCH_STATE_CAUSE,
-                    DISPATCH_JSON_UNPARSED,
-                )?;
-                return Ok(Pass::Blocked);
-            }
+        StateProbe::Parsed(state) => {
+            alarm::clear(root, Some(seat), DISPATCH_STATE_CAUSE)?;
+            *state
         }
-        Err(_) => {
+        StateProbe::Unparsed => {
+            log_line(root, "failure", seat, DISPATCH_JSON_UNPARSED);
+            alarm::fire(
+                root,
+                Some(seat),
+                DISPATCH_STATE_CAUSE,
+                DISPATCH_JSON_UNPARSED,
+            )?;
+            return Ok(Pass::Blocked);
+        }
+        StateProbe::Unreadable => {
             log_line(root, "failure", seat, DISPATCH_JSON_UNREADABLE);
             alarm::fire(
                 root,
@@ -112,8 +110,7 @@ pub(crate) fn pass_seat(root: &Path, seat: &str, hub: &mut Hub) -> Result<Pass> 
             )?;
             return Ok(Pass::Blocked);
         }
-    }
-    let mut state = load_state(&dir);
+    };
     // Everything an asleep seat does before the pass's awake work —
     // settle, complete, hold, or wake — lives in sleep.rs with the
     // state it moves.

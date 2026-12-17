@@ -207,13 +207,91 @@ pub fn write_bindings(root: &std::path::Path, seats: &[(&str, &str)]) {
         .expect("write test bindings");
 }
 
+/// The one plaintext HTTP server under both fakes: `serve` binds
+/// 127.0.0.1:0 and runs an accept loop with a thread per connection,
+/// and `read_request` reads one request off a connection. Each fake
+/// keeps its own responses.
+mod fakehttp {
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::{SocketAddr, TcpListener, TcpStream};
+
+    /// One request as read: the request line as sent (line end
+    /// included), each header line with its name lowercased and its
+    /// value byte for byte (a line without a colon stays as sent), and
+    /// the `content-length` body.
+    pub(super) struct Request {
+        pub(super) line: String,
+        pub(super) headers: Vec<String>,
+        pub(super) body: Vec<u8>,
+    }
+
+    /// Serve on 127.0.0.1:0 until the process exits. `on_accept` runs
+    /// on the accept loop for every accepted socket, before its
+    /// handler thread starts, so a count it keeps includes a
+    /// connection that never parses as HTTP.
+    pub(super) fn serve<A, H>(what: &str, on_accept: A, handle: H) -> SocketAddr
+    where
+        A: Fn() + Send + 'static,
+        H: Fn(TcpStream) + Send + Sync + 'static,
+    {
+        let listener =
+            TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("bind {what}: {e}"));
+        let addr = listener
+            .local_addr()
+            .unwrap_or_else(|e| panic!("{what} addr: {e}"));
+        let handle = std::sync::Arc::new(handle);
+        std::thread::spawn(move || {
+            for conn in listener.incoming().flatten() {
+                on_accept();
+                let handle = std::sync::Arc::clone(&handle);
+                std::thread::spawn(move || handle(conn));
+            }
+        });
+        addr
+    }
+
+    /// Read one request; None when the request line or the body cannot
+    /// be read.
+    pub(super) fn read_request(stream: &TcpStream) -> Option<Request> {
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).ok()?;
+        let (mut headers, mut len) = (Vec::new(), 0usize);
+        for raw in reader.by_ref().lines() {
+            let raw = raw.unwrap_or_default();
+            if raw.is_empty() {
+                break;
+            }
+            if let Some(v) = raw.to_ascii_lowercase().strip_prefix("content-length:") {
+                len = v.trim().parse().unwrap_or(0);
+            }
+            // Header names normalize to lowercase (senders differ);
+            // values stay byte for byte.
+            headers.push(match raw.split_once(':') {
+                Some((name, value)) => format!("{}:{value}", name.to_ascii_lowercase()),
+                None => raw,
+            });
+        }
+        let mut body = vec![0u8; len];
+        if len > 0 {
+            reader.read_exact(&mut body).ok()?;
+        }
+        Some(Request {
+            line,
+            headers,
+            body,
+        })
+    }
+}
+
 /// A tiny scriptable HTTP hub on 127.0.0.1 (ephemeral port, a thread
 /// per connection, a shared control block). Tests point the hub config
 /// straight at it; the live hub is never touched.
 pub mod fakehub {
+    use super::fakehttp::{read_request, serve};
     use std::collections::{BTreeMap, BTreeSet};
-    use std::io::{BufRead, BufReader, Read, Write};
-    use std::net::{TcpListener, TcpStream};
+    use std::io::Write;
+    use std::net::TcpStream;
     use std::sync::{Arc, Mutex};
 
     /// The scripted behavior: sessions (id → active, absent = 404),
@@ -252,16 +330,13 @@ pub mod fakehub {
     impl FakeHub {
         /// Serve on 127.0.0.1:0 until the process exits.
         pub fn start() -> FakeHub {
-            let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake hub");
-            let addr = listener.local_addr().expect("fake hub addr");
             let ctl = Arc::new(Mutex::new(HubCtl::default()));
             let accept = Arc::clone(&ctl);
-            std::thread::spawn(move || {
-                for conn in listener.incoming().flatten() {
-                    let ctl = Arc::clone(&accept);
-                    std::thread::spawn(move || handle(conn, ctl));
-                }
-            });
+            let addr = serve(
+                "fake hub",
+                || {},
+                move |conn| handle(conn, Arc::clone(&accept)),
+            );
             FakeHub { ctl, addr }
         }
 
@@ -293,35 +368,22 @@ pub mod fakehub {
         let _ = stream.flush();
     }
 
-    fn handle(stream: TcpStream, ctl: Arc<Mutex<HubCtl>>) {
-        let mut writer = stream.try_clone().expect("clone fake hub stream");
-        let mut reader = BufReader::new(stream);
-        let mut request = String::new();
-        if reader.read_line(&mut request).is_err() {
+    fn handle(mut writer: TcpStream, ctl: Arc<Mutex<HubCtl>>) {
+        let Some(request) = read_request(&writer) else {
             return;
-        }
-        let mut it = request.split_whitespace();
+        };
+        let mut it = request.line.split_whitespace();
         let method = it.next().unwrap_or_default().to_string();
         let path = it.next().unwrap_or_default().to_string();
-        let (mut auth, mut len) = (String::new(), 0usize);
-        for line in reader.by_ref().lines() {
-            let line = line.unwrap_or_default();
-            if line.is_empty() {
-                break;
-            }
+        let mut auth = String::new();
+        for line in &request.headers {
             let lower = line.to_ascii_lowercase();
             if let Some(v) = lower.strip_prefix("authorization: bearer ") {
                 auth = v.trim().to_string();
-            } else if let Some(v) = lower.strip_prefix("content-length:") {
-                len = v.trim().parse().unwrap_or(0);
             }
         }
-        let mut body = vec![0u8; len];
-        if len > 0 && reader.read_exact(&mut body).is_err() {
-            return;
-        }
         let json: serde_json::Value =
-            serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+            serde_json::from_slice(&request.body).unwrap_or(serde_json::Value::Null);
 
         let mut ctl = ctl.lock().unwrap();
         ctl.journal.push(format!("{method} {path}"));
@@ -440,8 +502,9 @@ pub mod fakehub {
 /// point the webhook config straight at it; the live panel is never
 /// touched.
 pub mod fakewebhook {
-    use std::io::{BufRead, BufReader, Read, Write};
-    use std::net::{TcpListener, TcpStream};
+    use super::fakehttp::{read_request, serve};
+    use std::io::Write;
+    use std::net::TcpStream;
     use std::sync::{Arc, Mutex};
 
     #[derive(Default)]
@@ -464,23 +527,17 @@ pub mod fakewebhook {
     impl FakeWebhook {
         /// Serve on 127.0.0.1:0 until the process exits.
         pub fn start() -> FakeWebhook {
-            let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake webhook");
-            let addr = listener.local_addr().expect("fake webhook addr");
             let ctl = Arc::new(Mutex::new(WebCtl::default()));
-            let accept = Arc::clone(&ctl);
-            std::thread::spawn(move || {
-                for conn in listener.incoming().flatten() {
-                    // Count the accept before the handler parses, so a
-                    // TLS client hello against this plaintext listener
-                    // is still a connection the redirect tests can see.
-                    {
-                        let mut c = accept.lock().unwrap();
-                        c.connects += 1;
-                    }
-                    let ctl = Arc::clone(&accept);
-                    std::thread::spawn(move || handle(conn, ctl));
-                }
-            });
+            let counted = Arc::clone(&ctl);
+            let handled = Arc::clone(&ctl);
+            // Count the accept before the handler parses, so a TLS
+            // client hello against this plaintext listener is still a
+            // connection the redirect tests can see.
+            let addr = serve(
+                "fake webhook",
+                move || counted.lock().unwrap().connects += 1,
+                move |conn| handle(conn, Arc::clone(&handled)),
+            );
             FakeWebhook { ctl, addr }
         }
 
@@ -498,39 +555,23 @@ pub mod fakewebhook {
         }
     }
 
-    fn handle(stream: TcpStream, ctl: Arc<Mutex<WebCtl>>) {
-        let mut writer = stream.try_clone().expect("clone fake webhook stream");
-        let mut reader = BufReader::new(stream);
-        let mut request = String::new();
-        if reader.read_line(&mut request).is_err() {
+    fn handle(mut writer: TcpStream, ctl: Arc<Mutex<WebCtl>>) {
+        let Some(request) = read_request(&writer) else {
             return;
-        }
-        let (mut headers, mut len) = (String::new(), 0usize);
-        for line in reader.by_ref().lines() {
-            let line = line.unwrap_or_default();
-            if line.is_empty() {
-                break;
+        };
+        // The header block as recorded: a header line ends in a
+        // newline, a line without a colon is kept as sent.
+        let mut headers = String::new();
+        for line in &request.headers {
+            headers.push_str(line);
+            if line.contains(':') {
+                headers.push('\n');
             }
-            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                len = v.trim().parse().unwrap_or(0);
-            }
-            // Header names normalize to lowercase (senders differ);
-            // values stay byte for byte.
-            match line.split_once(':') {
-                Some((name, value)) => {
-                    headers.push_str(&format!("{}:{value}\n", name.to_ascii_lowercase()))
-                }
-                None => headers.push_str(&line),
-            }
-        }
-        let mut body = vec![0u8; len];
-        if len > 0 && reader.read_exact(&mut body).is_err() {
-            return;
         }
         let (status, location) = {
             let mut c = ctl.lock().unwrap();
             c.hits
-                .push((headers, String::from_utf8_lossy(&body).into_owned()));
+                .push((headers, String::from_utf8_lossy(&request.body).into_owned()));
             let status = if c.status == 0 { 200 } else { c.status };
             (status, c.location.clone())
         };
