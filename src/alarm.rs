@@ -48,10 +48,7 @@ fn key(seat: Option<&str>, cause: &str) -> String {
 }
 
 fn load(root: &Path) -> Fired {
-    std::fs::read_to_string(root.join(STATE_FILE))
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+    seat::read_json(&root.join(STATE_FILE)).unwrap_or_default()
 }
 
 fn store(root: &Path, fired: &Fired) -> Result<()> {

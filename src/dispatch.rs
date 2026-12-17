@@ -549,7 +549,7 @@ pub(crate) fn route_seats(
     for seat in names {
         if bindings.contains(seat) {
             hapi.push(seat.clone());
-        } else if seat::seat_dir(root, seat).join("webhook.url").is_file() {
+        } else if seat::seat_dir(root, seat).join(webhook::URL_FILE).is_file() {
             hook.push(seat.clone());
         }
     }

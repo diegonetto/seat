@@ -32,6 +32,13 @@ const SUPPRESSED: &str = "no POST sent: an attempted hq message is still unread"
 const HQ_INGEST_URL: &str = "https://hq.bll.dev/ingest/seat-delivery";
 const HQ_RECEIPT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The seat-directory file that stages a seat's webhook URL; holding
+/// it is what routes an unbound seat to the webhook worker.
+pub(crate) const URL_FILE: &str = "webhook.url";
+/// The seat-directory record of ids a payload POST delivered (see
+/// `id_list`); `done` reads it to retire a delivered inbox id.
+pub(crate) const DELIVERED_FILE: &str = "webhook-delivered.json";
+
 /// Re-ring backoff (1 min doubling to 1 h; tests pass something tiny).
 pub(crate) const PROD_RING_WAITS: RingWaits = RingWaits {
     first: Duration::from_secs(60),
@@ -92,7 +99,7 @@ impl WebhookConfig {
     /// Fail closed like the scripts: no URL/key staged, or a URL not
     /// starting `https://`, is an error and nothing is sent.
     pub(crate) fn load(dir: &Path) -> Result<WebhookConfig> {
-        let url = private_line(&dir.join("webhook.url"))?
+        let url = private_line(&dir.join(URL_FILE))?
             .ok_or_else(|| SeatError::Webhook("no webhook.url staged".into()))?;
         let plain_http = http_allowed() && url.starts_with("http://");
         if !url.starts_with("https://") && !plain_http {
@@ -306,7 +313,7 @@ fn file_id(name: &str) -> &str {
 pub(crate) fn still_webhook(root: &Path, seat_name: &str) -> bool {
     !Bindings::load(root).contains(seat_name)
         && seat::seat_dir(root, seat_name)
-            .join("webhook.url")
+            .join(URL_FILE)
             .is_file()
 }
 
@@ -358,10 +365,7 @@ pub(crate) fn verified_hq_mail(path: &Path, root: &Path, seat: &str) -> Option<(
 /// `webhook-delivered.json` in the seat directory): arrays of ids, the
 /// last 1000 kept. The whole file is valid or the list is empty.
 pub(crate) fn id_list(path: &Path) -> Vec<String> {
-    match std::fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
-    {
+    match seat::read_json::<Vec<String>>(path) {
         Some(list) if list.iter().all(|s| msg::valid_msg_id(s)) => list,
         _ => Vec::new(),
     }
@@ -404,7 +408,7 @@ pub(crate) fn ring_once(
     let dir = seat::seat_dir(root, seat);
     let (attempted_path, delivered_path) = (
         dir.join("webhook-attempted.json"),
-        dir.join("webhook-delivered.json"),
+        dir.join(DELIVERED_FILE),
     );
     let mut attempted = id_list(&attempted_path);
     let mut delivered = id_list(&delivered_path);
@@ -557,7 +561,7 @@ pub(crate) fn ring_pass(
     let now = chrono::Utc::now();
     let present = present_files(&seat::seat_dir(root, seat));
     let delivered: BTreeSet<String> = if cfg.payload_mode {
-        id_list(&dir.join("webhook-delivered.json"))
+        id_list(&dir.join(DELIVERED_FILE))
             .into_iter()
             .collect()
     } else {

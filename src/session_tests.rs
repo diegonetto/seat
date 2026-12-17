@@ -1,6 +1,5 @@
 use super::*;
-use crate::board;
-use crate::testutil::{fake_tmux, lock_env, temp_root};
+use crate::testutil::{fake_tmux, lock_env, temp_board, temp_root};
 use crate::verbs;
 
 #[test]
@@ -21,8 +20,7 @@ fn presence_is_pane_asleep_awake_or_unattended() {
 /// record (the wake or a manual `up` happened first).
 #[test]
 fn status_prints_asleep_from_the_record() {
-    let root = temp_root("status-asleep");
-    board::init(&root).unwrap();
+    let root = temp_board("status-asleep");
     let cwd = root.display().to_string();
     verbs::cmd_register(
         &root,
@@ -71,8 +69,7 @@ fn status_prints_asleep_from_the_record() {
 /// file count and does not change presence.
 #[test]
 fn status_presence_and_mail_are_separate() {
-    let root = temp_root("status-presence");
-    board::init(&root).unwrap();
+    let root = temp_board("status-presence");
     let cwd = root.display().to_string();
     verbs::cmd_register(
         &root,
@@ -122,8 +119,7 @@ fn status_presence_and_mail_are_separate() {
 /// The whole session story against the fake.
 #[test]
 fn session_verbs_drive_the_fake_multiplexer() {
-    let root = temp_root("session");
-    board::init(&root).unwrap();
+    let root = temp_board("session");
     let cwd = root.display().to_string();
     for name in ["alpha", "beta", "gamma"] {
         verbs::cmd_register(
@@ -303,8 +299,7 @@ fn session_verbs_drive_the_fake_multiplexer() {
 /// listed would exit 0 with the agent still running.
 #[test]
 fn down_kills_a_live_pane_listed_after_a_dead_one() {
-    let root = temp_root("session-down-dead-first");
-    board::init(&root).unwrap();
+    let root = temp_board("session-down-dead-first");
     let cwd = root.display().to_string();
     let reg = |cmd: Vec<String>| {
         verbs::cmd_register(
@@ -359,8 +354,7 @@ fn down_kills_a_live_pane_listed_after_a_dead_one() {
 /// once, and a seat with no pane is still success.
 #[test]
 fn down_takes_a_name_twice_as_one_target() {
-    let root = temp_root("session-down-twice");
-    board::init(&root).unwrap();
+    let root = temp_board("session-down-twice");
     let cwd = root.display().to_string();
     verbs::cmd_register(
         &root,
@@ -485,8 +479,7 @@ fn attach_inherits_the_callers_terminal() {
 /// leaves earlier seats running and later seats unstarted.
 #[test]
 fn up_starts_the_stored_command() {
-    let root = temp_root("session-launch");
-    board::init(&root).unwrap();
+    let root = temp_board("session-launch");
     let cwd = root.display().to_string();
     let reg = |name: &str, cwd: Option<String>, cmd: Vec<String>| {
         verbs::cmd_register(&root, name, "sb", None, cwd, cmd, None, None).unwrap();
@@ -616,8 +609,7 @@ fn up_starts_the_stored_command() {
 /// byte for byte (the spawn refusal in start_seat).
 #[test]
 fn up_failure_message_pins_the_start_seat_refusal() {
-    let root = temp_root("session-fail-line");
-    board::init(&root).unwrap();
+    let root = temp_board("session-fail-line");
     let cwd = root.display().to_string();
     verbs::cmd_register(
         &root,
@@ -672,8 +664,7 @@ fn up_failure_message_pins_the_tmux_ok_refusal() {
 /// seat. Both error before any multiplexer call.
 #[test]
 fn up_names_a_registered_seat_without_meta_in_full() {
-    let root = temp_root("session-up-ghost");
-    board::init(&root).unwrap();
+    let root = temp_board("session-up-ghost");
     std::fs::create_dir_all(root.join("seats").join("ghost")).unwrap();
     assert_eq!(
         preflight(&root, "ghost")

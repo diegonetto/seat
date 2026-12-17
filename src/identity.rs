@@ -69,13 +69,9 @@ impl Bindings {
     /// including a schema that does not match — means no bindings,
     /// never an error.
     pub fn load(root: &Path) -> Bindings {
-        let raw = match std::fs::read_to_string(root.join(BINDINGS_FILE)) {
-            Ok(r) => r,
-            Err(_) => return Bindings::default(),
-        };
-        let parsed: BindingsFile = match serde_json::from_str(&raw) {
-            Ok(f) => f,
-            Err(_) => return Bindings::default(),
+        let parsed: BindingsFile = match crate::seat::read_json(&root.join(BINDINGS_FILE)) {
+            Some(f) => f,
+            None => return Bindings::default(),
         };
         if parsed.schema_version != 1 {
             return Bindings::default();

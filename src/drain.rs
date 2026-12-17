@@ -480,7 +480,7 @@ fn settle(root: &Path, owner: &str, id: &str) -> Result<Settled> {
         // recorded as delivered in the body (`webhook-delivered.json`
         // — verified mail from the `inbox` seat). Any other inbox id
         // is unread: peer mail, or mail not yet POSTed.
-        let delivered = crate::webhook::id_list(&dir.join("webhook-delivered.json"));
+        let delivered = crate::webhook::id_list(&dir.join(crate::webhook::DELIVERED_FILE));
         if !dir.join("webhook.payload").exists() || !delivered.iter().any(|d| d == id) {
             return Ok(Settled::Refused(format!(
                 "id {id} is unread in {owner}/inbox; read it first"
@@ -688,12 +688,11 @@ fn quarantine(root: &Path, seat_name: &str, path: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::temp_root;
+    use crate::testutil::temp_board;
     use crate::verbs;
 
     fn setup() -> std::path::PathBuf {
-        let root = temp_root("drain");
-        board::init(&root).unwrap();
+        let root = temp_board("drain");
         verbs::cmd_register(&root, "alpha", "sb", None, None, Vec::new(), None, None).unwrap();
         verbs::cmd_register(&root, "beta", "sb", None, None, Vec::new(), None, None).unwrap();
         root
@@ -1678,7 +1677,7 @@ mod tests {
         let same_id = id_of(&inbox[0]);
         let other_id = id_of(&inbox[1]);
         seat::atomic_write_json(
-            &beta.join("webhook-delivered.json"),
+            &beta.join(crate::webhook::DELIVERED_FILE),
             format!("[\"{same_id}\", \"{other_id}\"]"),
         )
         .unwrap();
@@ -1901,7 +1900,7 @@ mod tests {
         assert_eq!(inbox.len(), 1);
         let id = id_of(&inbox[0]);
         seat::atomic_write_json(
-            &dir.join("webhook-delivered.json"),
+            &dir.join(crate::webhook::DELIVERED_FILE),
             format!("[\"{id}\"]"),
         )
         .unwrap();
@@ -1954,7 +1953,7 @@ mod tests {
         std::fs::write(beta_dir.join("webhook.payload"), "").unwrap();
         let delivered_id = id_of(&msg::list_msg_dir(&beta_dir.join("inbox")).unwrap()[0]);
         seat::atomic_write_json(
-            &beta_dir.join("webhook-delivered.json"),
+            &beta_dir.join(crate::webhook::DELIVERED_FILE),
             format!("[\"{delivered_id}\"]"),
         )
         .unwrap();
@@ -1987,7 +1986,7 @@ mod tests {
         // record staged: the marker gates the whole path.
         let no_marker_id = id_of(&msg::list_msg_dir(&alpha_dir.join("inbox")).unwrap()[0]);
         seat::atomic_write_json(
-            &alpha_dir.join("webhook-delivered.json"),
+            &alpha_dir.join(crate::webhook::DELIVERED_FILE),
             format!("[\"{no_marker_id}\"]"),
         )
         .unwrap();
@@ -2403,7 +2402,7 @@ mod tests {
         let inbox_name = inbox[0].file_name().unwrap().to_str().unwrap().to_string();
         let inbox_id = id_of(&inbox[0]);
         seat::atomic_write_json(
-            &dir.join("webhook-delivered.json"),
+            &dir.join(crate::webhook::DELIVERED_FILE),
             format!("[\"{inbox_id}\"]"),
         )
         .unwrap();

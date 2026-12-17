@@ -271,10 +271,9 @@ mod tests {
     fn read_done_acks_board_wide_after_checking_the_seat() {
         use crate::msg;
         use crate::seat;
-        use crate::testutil::temp_root;
+        use crate::testutil::temp_board;
         use crate::verbs;
-        let root = temp_root("main-drain-done");
-        crate::board::init(&root).unwrap();
+        let root = temp_board("main-drain-done");
         verbs::cmd_register(&root, "alpha", "sb", None, None, Vec::new(), None, None).unwrap();
         verbs::cmd_register(&root, "beta", "sb", None, None, Vec::new(), None, None).unwrap();
         verbs::cmd_send(&root, Some("alpha"), "beta", "wrong seat ack", None).unwrap();

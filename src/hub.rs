@@ -39,7 +39,7 @@ pub fn base_url(host: &str, port: u16) -> String {
 
 impl HubConfig {
     fn settings(path: &Path) -> Option<SettingsFile> {
-        Some(serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?)
+        crate::seat::read_json(path)
     }
 
     /// Each value comes from its own override or its own field,

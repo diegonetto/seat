@@ -8,9 +8,9 @@
 //! receiver.
 use crate::dstate::load_state;
 use crate::testutil::fakewebhook::FakeWebhook;
-use crate::testutil::{lock_env, temp_root, wait_for, write_bindings};
+use crate::testutil::{lock_env, temp_board, temp_root, wait_for, write_bindings};
 use crate::webhook::{self, RingOutcome, RingWaits, WebhookConfig};
-use crate::{board, msg, seat, verbs};
+use crate::{msg, seat, verbs};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -249,13 +249,12 @@ fn payload_fallback_ring_once_pins_the_whole_post() {
 /// kotek's board: the payload seat plus the `inbox` and `other` seats
 /// (`test_grok_doorbell.py`'s setUp, on a temp root).
 fn kotek_board(hook_url: &str) -> PathBuf {
-    let root = temp_root("kotek");
-    board::init(&root).unwrap();
+    let root = temp_board("kotek");
     for name in ["kotek-grokbot", "inbox", "other"] {
         verbs::cmd_register(&root, name, "sb", None, None, Vec::new(), None, None).unwrap();
     }
     let dir = kotek_dir(&root);
-    std::fs::write(dir.join("webhook.url"), format!("{hook_url}\n")).unwrap();
+    std::fs::write(dir.join(webhook::URL_FILE), format!("{hook_url}\n")).unwrap();
     std::fs::write(dir.join("bridge.key"), "bridge-secret\n").unwrap();
     std::fs::write(dir.join("webhook.payload"), b"").unwrap();
     root
@@ -336,7 +335,7 @@ fn payload_doorbell_ports_the_python_cases() {
     assert!(headers.contains("content-type: application/json"));
     assert!(!headers.contains("authorization:"));
     assert_eq!(
-        webhook::id_list(&kotek_dir(&root).join("webhook-delivered.json")),
+        webhook::id_list(&kotek_dir(&root).join(webhook::DELIVERED_FILE)),
         ["abcdef12".to_string()]
     );
     assert_eq!(
@@ -370,7 +369,7 @@ fn payload_doorbell_ports_the_python_cases() {
         "the attempt is recorded before the send"
     );
     assert_ne!(
-        webhook::id_list(&kotek_dir(&root).join("webhook-delivered.json")),
+        webhook::id_list(&kotek_dir(&root).join(webhook::DELIVERED_FILE)),
         ["12345678".to_string()],
         "a failed POST is never marked delivered"
     );
@@ -465,7 +464,7 @@ fn backoff_characterization_ring_state() {
         let file = hq_mail(&root, "already delivered", "abcdef12", "inbox", false);
         let mail = std::fs::read(&file).unwrap();
         let delivered = "[\"abcdef12\"]\n";
-        std::fs::write(dir.join("webhook-delivered.json"), delivered).unwrap();
+        std::fs::write(dir.join(webhook::DELIVERED_FILE), delivered).unwrap();
         let cfg = payload_cfg(&hook.url());
         let waits = RingWaits {
             first: Duration::from_secs(first),
@@ -512,7 +511,7 @@ fn backoff_characterization_ring_state() {
         }
         assert_eq!(hook.hits(), Vec::<(String, String)>::new());
         assert_eq!(
-            std::fs::read_to_string(dir.join("webhook-delivered.json")).unwrap(),
+            std::fs::read_to_string(dir.join(webhook::DELIVERED_FILE)).unwrap(),
             delivered
         );
         assert!(!dir.join("webhook-attempted.json").exists());
@@ -613,7 +612,7 @@ fn removing_webhook_url_stops_the_worker() {
         d.store(true, Ordering::SeqCst);
     });
     wait_for(|| !hook.hits().is_empty(), "the first ring never happened");
-    std::fs::remove_file(kotek_dir(&root).join("webhook.url")).unwrap();
+    std::fs::remove_file(kotek_dir(&root).join(webhook::URL_FILE)).unwrap();
     wait_for(
         || done.load(Ordering::SeqCst),
         "removing webhook.url did not stop the worker",
@@ -696,7 +695,7 @@ fn new_mail_wakes_the_re_ring_wait() {
         chrono::Utc::now(),
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("webhook-delivered.json")).unwrap(),
+        std::fs::read_to_string(dir.join(webhook::DELIVERED_FILE)).unwrap(),
         "[\"abcdef12\"]\n"
     );
     assert_eq!(
@@ -720,7 +719,7 @@ fn new_mail_wakes_the_re_ring_wait() {
         chrono::Utc::now(),
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("webhook-delivered.json")).unwrap(),
+        std::fs::read_to_string(dir.join(webhook::DELIVERED_FILE)).unwrap(),
         "[\"abcdef12\",\"99999999\"]\n"
     );
     assert_eq!(
@@ -779,7 +778,7 @@ fn an_emptied_inbox_ends_the_re_ring_wait() {
         chrono::Utc::now(),
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("webhook-delivered.json")).unwrap(),
+        std::fs::read_to_string(dir.join(webhook::DELIVERED_FILE)).unwrap(),
         "[\"abcdef12\"]\n"
     );
     assert_eq!(
@@ -798,7 +797,7 @@ fn an_emptied_inbox_ends_the_re_ring_wait() {
         "the burst closed: no ring at all in the state"
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("webhook-delivered.json")).unwrap(),
+        std::fs::read_to_string(dir.join(webhook::DELIVERED_FILE)).unwrap(),
         "[\"abcdef12\"]\n"
     );
     assert_eq!(
@@ -858,7 +857,7 @@ fn a_persisted_state_change_wakes_the_re_ring_wait() {
         chrono::Utc::now(),
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("webhook-delivered.json")).unwrap(),
+        std::fs::read_to_string(dir.join(webhook::DELIVERED_FILE)).unwrap(),
         "[\"abcdef12\"]\n"
     );
     assert_eq!(
@@ -884,7 +883,7 @@ fn a_persisted_state_change_wakes_the_re_ring_wait() {
         chrono::Utc::now(),
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("webhook-delivered.json")).unwrap(),
+        std::fs::read_to_string(dir.join(webhook::DELIVERED_FILE)).unwrap(),
         "[\"abcdef12\"]\n"
     );
     assert_eq!(
@@ -957,7 +956,7 @@ fn the_cached_deadline_wakes_the_re_ring_wait() {
         chrono::Utc::now(),
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("webhook-delivered.json")).unwrap(),
+        std::fs::read_to_string(dir.join(webhook::DELIVERED_FILE)).unwrap(),
         "[\"abcdef12\"]\n"
     );
     assert_eq!(
@@ -1018,7 +1017,7 @@ fn an_unreadable_deadline_rewritten_on_disk_never_wakes_the_wait() {
         chrono::Utc::now(),
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("webhook-delivered.json")).unwrap(),
+        std::fs::read_to_string(dir.join(webhook::DELIVERED_FILE)).unwrap(),
         "[\"abcdef12\"]\n"
     );
     assert_eq!(
@@ -1041,7 +1040,7 @@ fn an_unreadable_deadline_rewritten_on_disk_never_wakes_the_wait() {
     wait_for(|| done.load(Ordering::SeqCst), "the worker never exited");
     assert_eq!(hook.hits().len(), 1);
     assert_eq!(
-        std::fs::read_to_string(dir.join("webhook-delivered.json")).unwrap(),
+        std::fs::read_to_string(dir.join(webhook::DELIVERED_FILE)).unwrap(),
         "[\"abcdef12\"]\n"
     );
     assert_eq!(
@@ -1108,7 +1107,7 @@ fn a_readable_expired_deadline_rewritten_on_disk_never_wakes_the_wait() {
         chrono::Utc::now(),
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("webhook-delivered.json")).unwrap(),
+        std::fs::read_to_string(dir.join(webhook::DELIVERED_FILE)).unwrap(),
         "[\"abcdef12\"]\n"
     );
     assert_eq!(
@@ -1144,7 +1143,7 @@ fn a_readable_expired_deadline_rewritten_on_disk_never_wakes_the_wait() {
         "no pass ran over the expired rewrite: the bytes stand exactly"
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("webhook-delivered.json")).unwrap(),
+        std::fs::read_to_string(dir.join(webhook::DELIVERED_FILE)).unwrap(),
         "[\"abcdef12\"]\n"
     );
     assert_eq!(
@@ -1500,7 +1499,7 @@ fn hq_receipt_follows_each_payload_delivery_when_marked_isolated() {
     ingest_env_file();
     std::fs::write(kotek_dir(&root).join("webhook.hq-ack"), b"").unwrap();
     std::fs::write(
-        kotek_dir(&root).join("webhook.url"),
+        kotek_dir(&root).join(webhook::URL_FILE),
         "https://panel.invalid/\n",
     )
     .unwrap();
@@ -1596,7 +1595,7 @@ fn a_failed_hq_receipt_is_best_effort_and_never_resent_isolated() {
         "the delivery stands: a failed receipt is not a failed ring"
     );
     assert_eq!(
-        webhook::id_list(&kotek_dir(&root).join("webhook-delivered.json")),
+        webhook::id_list(&kotek_dir(&root).join(webhook::DELIVERED_FILE)),
         ["abcdef12".to_string()],
         "the id is delivered"
     );
@@ -1627,7 +1626,7 @@ fn a_failed_hq_receipt_is_best_effort_and_never_resent_isolated() {
         true
     );
     assert!(
-        webhook::id_list(&kotek_dir(&root).join("webhook-delivered.json"))
+        webhook::id_list(&kotek_dir(&root).join(webhook::DELIVERED_FILE))
             .contains(&"87654321".to_string()),
         "delivered without a receipt"
     );
@@ -1758,7 +1757,7 @@ fn hq_receipt_redirect_logs_failure_without_the_secret_isolated() {
         "the delivery stands: a redirected receipt is not a failed ring"
     );
     assert_eq!(
-        webhook::id_list(&kotek_dir(&root).join("webhook-delivered.json")),
+        webhook::id_list(&kotek_dir(&root).join(webhook::DELIVERED_FILE)),
         ["abcdef12".to_string()],
         "the id is delivered"
     );
@@ -2049,7 +2048,7 @@ fn payload_redirect_is_not_a_delivery() {
                 "{status} {scheme}: the attempt is recorded before the send"
             );
             assert!(
-                !webhook::id_list(&kotek_dir(&root).join("webhook-delivered.json")).contains(&id),
+                !webhook::id_list(&kotek_dir(&root).join(webhook::DELIVERED_FILE)).contains(&id),
                 "{status} {scheme}: a redirect is absent from the delivered set"
             );
             assert_eq!(
@@ -2111,7 +2110,7 @@ fn redirected_payload_stays_undelivered_and_refuses_done() {
         assert_eq!(landed.connects(), 0, "ring {n}: Location accepted nothing");
     }
     assert!(
-        !webhook::id_list(&dir.join("webhook-delivered.json")).contains(&id.to_string()),
+        !webhook::id_list(&dir.join(webhook::DELIVERED_FILE)).contains(&id.to_string()),
         "the redirected id stays out of the delivered set"
     );
     pin_log(

@@ -1106,7 +1106,7 @@ fn alarm_matrix_once_per_cause_and_recovery_isolated() {
     let hook = FakeWebhook::start();
     verbs::cmd_register(&root, "grok", "sb", None, None, Vec::new(), None, None).unwrap();
     let gdir = seat::seat_dir(&root, "grok");
-    std::fs::write(gdir.join("webhook.url"), format!("{}\n", hook.url())).unwrap();
+    std::fs::write(gdir.join(webhook::URL_FILE), format!("{}\n", hook.url())).unwrap();
     std::fs::write(gdir.join("bridge.key"), "k\n").unwrap();
     send(&root, "grok", "ring grok");
     let cfg = WebhookConfig::mem(hook.url(), "k".into(), None, false, None);
@@ -2639,7 +2639,7 @@ fn the_scan_wakes_an_asleep_seat_that_also_holds_a_webhook_url() {
     verbs::cmd_register(&root, "opus", "sb", None, None, Vec::new(), None, None).unwrap();
     // A leftover hook file must not capture the wake retry.
     std::fs::write(
-        seat::seat_dir(&root, "opus").join("webhook.url"),
+        seat::seat_dir(&root, "opus").join(webhook::URL_FILE),
         "https://127.0.0.1:9/hook\n",
     )
     .unwrap();
@@ -4977,8 +4977,7 @@ fn a_stored_working_item_returns_to_posted_when_the_session_stops_thinking() {
 /// itself, not by any worker.
 #[test]
 fn a_pass_writes_the_heartbeat_on_a_pull_board() {
-    let root = crate::testutil::temp_root("dispatch-heartbeat");
-    crate::board::init(&root).unwrap();
+    let root = crate::testutil::temp_board("dispatch-heartbeat");
     // A registered seat with no binding and no webhook.url: pull.
     verbs::cmd_register(&root, "parked", "sb", None, None, Vec::new(), None, None).unwrap();
     let beat = root.join("dispatch-heartbeat");
