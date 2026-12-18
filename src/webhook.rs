@@ -209,7 +209,7 @@ pub(crate) fn post(
 /// `~/.config/bll-ingest/env`: `KEY=VALUE` lines (split at the first `=`), comment and other lines
 /// skipped. Missing values are an error that names nothing secret.
 /// The same file is read by hq's `scripts/bridge_client.py` (its
-/// `ENV_FILE`): a change to its path or shape changes both readers.
+/// `ENV_FILE`): change its path or shape in both.
 fn ingest_env() -> std::result::Result<(String, String), String> {
     let path = board::home_dir()
         .join(".config")

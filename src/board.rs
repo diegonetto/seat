@@ -35,8 +35,8 @@ pub fn default_root() -> PathBuf {
 
 /// The board under a given home: `<home>/.local/share/seat`. The one
 /// spelling of the join; each caller keeps its own rule for the home
-/// (`default_root` falls back to `.`, the sleep path's wake-script
-/// check reads a missing home as no board at all).
+/// (`default_root` falls back to `.`; `sleep`'s `wake_writes_root`
+/// reads a missing or empty home as no wake-script board).
 pub fn share_dir(home: &Path) -> PathBuf {
     home.join(".local").join("share").join("seat")
 }
