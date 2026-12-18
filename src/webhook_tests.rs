@@ -610,6 +610,37 @@ fn removing_webhook_url_stops_the_worker() {
     );
 }
 
+/// The routing rule, spelled once in `route_of`, on one board: bound
+/// with `webhook.url` staged is hapi, `webhook.url` alone is webhook,
+/// neither is pull; removing `webhook.url` turns the webhook seat to
+/// pull, and `still_webhook` (which reloads the bindings every call)
+/// says so on its next call.
+#[test]
+fn route_of_is_hapi_then_webhook_then_pull() {
+    use crate::dispatch::{route_of, Route};
+    use crate::identity::Bindings;
+    let root = temp_board("route-of");
+    for name in ["bound", "hooked", "pulled"] {
+        verbs::cmd_register(&root, name, "sb", None, None, Vec::new(), None, None).unwrap();
+    }
+    for name in ["bound", "hooked"] {
+        let url = seat::seat_dir(&root, name).join(webhook::URL_FILE);
+        std::fs::write(url, "http://127.0.0.1:9/\n").unwrap();
+    }
+    write_bindings(&root, &[("bound", "s1")]);
+    let bindings = Bindings::load(&root);
+    assert_eq!(route_of(&root, &bindings, "bound"), Route::Hapi);
+    assert_eq!(route_of(&root, &bindings, "hooked"), Route::Webhook);
+    assert_eq!(route_of(&root, &bindings, "pulled"), Route::Pull);
+    assert!(!webhook::still_webhook(&root, "bound"));
+    assert!(webhook::still_webhook(&root, "hooked"));
+    assert!(!webhook::still_webhook(&root, "pulled"));
+
+    std::fs::remove_file(seat::seat_dir(&root, "hooked").join(webhook::URL_FILE)).unwrap();
+    assert_eq!(route_of(&root, &bindings, "hooked"), Route::Pull);
+    assert!(!webhook::still_webhook(&root, "hooked"));
+}
+
 /// `seat dispatch --once` sets stop immediately after spawning its
 /// workers (the scan's last act before it joins them), so a webhook
 /// worker must not let an already-set stop flag skip its first pass:

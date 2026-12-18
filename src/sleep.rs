@@ -304,10 +304,7 @@ fn wake_writes_root(root: &Path) -> bool {
     else {
         return false;
     };
-    let script_root = PathBuf::from(&home)
-        .join(".local")
-        .join("share")
-        .join("seat");
+    let script_root = crate::board::share_dir(Path::new(&home));
     match (
         std::fs::canonicalize(root),
         std::fs::canonicalize(script_root),

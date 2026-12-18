@@ -544,9 +544,31 @@ pub(crate) fn commit_invoked(
     Ok(())
 }
 
-/// Where each seat's mail goes, by configuration alone: a seat in
+/// Where one seat's mail goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Route {
+    Hapi,
+    Webhook,
+    Pull,
+}
+
+/// Where a seat's mail goes, by configuration alone: a seat in
 /// `hapi-sessions.json` is hapi (even with `webhook.url`), else a seat
-/// directory holding `webhook.url` is webhook, else pull.
+/// directory holding `webhook.url` is webhook, else pull. The one
+/// spelling of the rule: the scan sorts by it (`route_seats`) and the
+/// webhook worker rechecks it (`webhook::still_webhook`).
+pub(crate) fn route_of(root: &Path, bindings: &Bindings, seat: &str) -> Route {
+    if bindings.contains(seat) {
+        Route::Hapi
+    } else if seat::seat_dir(root, seat).join(webhook::URL_FILE).is_file() {
+        Route::Webhook
+    } else {
+        Route::Pull
+    }
+}
+
+/// The scan's sort by `route_of`: the hapi seats, then the webhook
+/// seats; a pull seat is in neither.
 pub(crate) fn route_seats(
     root: &Path,
     bindings: &Bindings,
@@ -555,10 +577,10 @@ pub(crate) fn route_seats(
     let mut hapi = Vec::new();
     let mut hook = Vec::new();
     for seat in names {
-        if bindings.contains(seat) {
-            hapi.push(seat.clone());
-        } else if seat::seat_dir(root, seat).join(webhook::URL_FILE).is_file() {
-            hook.push(seat.clone());
+        match route_of(root, bindings, seat) {
+            Route::Hapi => hapi.push(seat.clone()),
+            Route::Webhook => hook.push(seat.clone()),
+            Route::Pull => {}
         }
     }
     (hapi, hook)
