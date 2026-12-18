@@ -30,7 +30,15 @@ pub fn home_dir() -> PathBuf {
 /// Documented default board location (see README). This is for the human
 /// operator's shell, not for tests.
 pub fn default_root() -> PathBuf {
-    home_dir().join(".local").join("share").join("seat")
+    share_dir(&home_dir())
+}
+
+/// The board under a given home: `<home>/.local/share/seat`. The one
+/// spelling of the join; each caller keeps its own rule for the home
+/// (`default_root` falls back to `.`, the sleep path's wake-script
+/// check reads a missing home as no board at all).
+pub fn share_dir(home: &Path) -> PathBuf {
+    home.join(".local").join("share").join("seat")
 }
 
 pub fn seats_dir(root: &Path) -> PathBuf {

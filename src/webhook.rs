@@ -12,6 +12,7 @@ use crate::alarm;
 pub(crate) use crate::backoff::Waits as RingWaits;
 use crate::backoff::SLICE;
 use crate::board;
+use crate::dispatch::{route_of, Route};
 use crate::dstate::{load_state, log_line, store_state, RingState};
 use crate::error::{Result, SeatError};
 use crate::identity::Bindings;
@@ -207,6 +208,8 @@ pub(crate) fn post(
 /// The Cloudflare Access service-token pair from
 /// `~/.config/bll-ingest/env`: `KEY=VALUE` lines (split at the first `=`), comment and other lines
 /// skipped. Missing values are an error that names nothing secret.
+/// The same file is read by hq's `scripts/bridge_client.py` (its
+/// `ENV_FILE`): a change to its path or shape changes both readers.
 fn ingest_env() -> std::result::Result<(String, String), String> {
     let path = board::home_dir()
         .join(".config")
@@ -309,10 +312,10 @@ fn file_id(name: &str) -> &str {
 /// the hapi half: a seat in `hapi-sessions.json` is hapi (even with
 /// `webhook.url` staged), a seat whose `webhook.url` is gone is pull —
 /// either way this worker must step aside, so the scan can hand the
-/// seat to the hapi worker or leave it to read when it chooses.
+/// seat to the hapi worker or leave it to read when it chooses. The
+/// bindings are loaded fresh on every call, so a rebind is seen at once.
 pub(crate) fn still_webhook(root: &Path, seat_name: &str) -> bool {
-    !Bindings::load(root).contains(seat_name)
-        && seat::seat_dir(root, seat_name).join(URL_FILE).is_file()
+    route_of(root, &Bindings::load(root), seat_name) == Route::Webhook
 }
 
 fn now_utc() -> String {
