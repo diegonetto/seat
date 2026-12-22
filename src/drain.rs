@@ -1386,6 +1386,9 @@ mod tests {
     /// `inbox/` is refused (`read it first`) and nothing moves; a
     /// malformed id is refused on its own while the well-formed id
     /// beside it still archives.
+    /// The three held files are leased, and `done` takes a leased file
+    /// as happily as an expired one: the lease holds a `read` off
+    /// leased mail, never the bot's own done.
     #[test]
     fn done_archives_exactly_the_named_ids() {
         let root = setup();
@@ -1399,6 +1402,7 @@ mod tests {
         assert!(text.contains("one") && text.contains("two") && text.contains("three"));
         let staged = msg::list_msg_dir(&dir.join("draining")).unwrap();
         assert_eq!(staged.len(), 3);
+        assert!(staged.iter().all(|p| leased(p)));
         let ids: Vec<String> = staged.iter().map(|p| id_of(p)).collect();
 
         // Mail that is only in inbox/ names an id `done` must not
@@ -1469,24 +1473,6 @@ mod tests {
         assert_eq!(msg::list_msg_dir(&dir.join("draining")).unwrap().len(), 2);
     }
 
-    /// `--done` takes a leased file as happily as an expired one: the
-    /// lease holds a `read` off leased mail, never the bot's own done.
-    #[test]
-    fn done_archives_a_leased_file() {
-        let root = setup();
-        verbs::cmd_send(&root, Some("alpha"), "beta", "leased done", None).unwrap();
-        let dir = seat::seat_dir(&root, "beta");
-        let (r, _) = hold_str(&root, "beta");
-        r.unwrap();
-        let staged = msg::list_msg_dir(&dir.join("draining")).unwrap();
-        assert_eq!(staged.len(), 1);
-        assert!(leased(&staged[0]));
-
-        done_run(&root, None, &[id_of(&staged[0])]).0.unwrap();
-        assert!(msg::list_msg_dir(&dir.join("draining")).unwrap().is_empty());
-        assert_eq!(msg::list_msg_dir(&dir.join("archive")).unwrap().len(), 1);
-    }
-
     /// An id repeated in one `--done` is success, like an id with no
     /// file: the file archives once and the command still stamps
     /// `last_drained` and exits 0.
@@ -1505,30 +1491,6 @@ mod tests {
         assert!(msg::list_msg_dir(&dir.join("draining")).unwrap().is_empty());
         assert_eq!(msg::list_msg_dir(&dir.join("archive")).unwrap().len(), 1);
         assert!(seat::read_meta(&dir).unwrap().last_drained.is_some());
-    }
-
-    /// `seat done` names no seat: a held id is archived wherever the
-    /// board holds it, a repeat of an archived id succeeds, and an
-    /// already-archived id succeeds with nothing to move.
-    #[test]
-    fn done_without_a_seat_archives_a_held_id_board_wide() {
-        let root = setup();
-        verbs::cmd_send(&root, Some("alpha"), "beta", "board wide", None).unwrap();
-        let dir = seat::seat_dir(&root, "beta");
-        let (r, _) = hold_str(&root, "beta");
-        r.unwrap();
-        let staged = msg::list_msg_dir(&dir.join("draining")).unwrap();
-        assert_eq!(staged.len(), 1);
-        let id = id_of(&staged[0]);
-
-        done_run(&root, None, std::slice::from_ref(&id)).0.unwrap();
-        assert!(msg::list_msg_dir(&dir.join("draining")).unwrap().is_empty());
-        assert_eq!(msg::list_msg_dir(&dir.join("archive")).unwrap().len(), 1);
-
-        // A repeat (the file is now archived) succeeds and moves
-        // nothing.
-        done_run(&root, None, &[id]).0.unwrap();
-        assert_eq!(msg::list_msg_dir(&dir.join("archive")).unwrap().len(), 1);
     }
 
     /// An unknown id, an inbox id and a quarantined id are each

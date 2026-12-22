@@ -115,29 +115,6 @@ fn queued_then_invoked_commits_exactly_that_item() {
     assert_eq!(n_files(&root, "opus", "archive"), 2);
 }
 
-/// Invoked while the session is inactive does not commit.
-#[test]
-fn invoked_while_inactive_does_not_commit() {
-    let (root, hub, mut client) = kit(&[("opus", "s1")], &["s1"]);
-    hub.ctl.lock().unwrap().flip_inactive.insert("s1".into()); // flips when polled
-    send(&root, "opus", "invoked then gone");
-    mark(&hub, &only_key(&root, "opus"), "invoked");
-    assert_eq!(
-        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
-        Pass::Blocked
-    );
-    assert_eq!(
-        (n_posts(&hub.journal()), n_files(&root, "opus", "archive")),
-        (1, 0)
-    );
-    assert_eq!(n_files(&root, "opus", "draining"), 1, "still in flight");
-    let log = log_text(&root);
-    assert!(
-        !log.contains("delivered") && log.contains("failure seat=opus"),
-        "{log}"
-    );
-}
-
 /// The resume case of the same rule: the invoked mark the ending
 /// session left must not commit even once the session is active again
 /// (a resume can keep the same session id) — the item is re-sent under
@@ -155,6 +132,12 @@ fn invoked_while_inactive_rotates_the_key_and_resends_once_active() {
     );
     assert_eq!(n_files(&root, "opus", "archive"), 0, "nothing archived");
     assert_eq!(n_files(&root, "opus", "draining"), 1, "still in flight");
+    assert_eq!(n_posts(&hub.journal()), 1);
+    let log = log_text(&root);
+    assert!(
+        !log.contains("delivered") && log.contains("failure seat=opus"),
+        "{log}"
+    );
     // The in-flight item rotated to a fresh key, Staged.
     let fresh = format!("{key}#2");
     let state = dstate::load_state(&seat::seat_dir(&root, "opus"));
@@ -1387,36 +1370,6 @@ fn a_queued_read_failure_pages_with_the_error_named() {
     assert!(mail[0].contains("hub queued read failed"));
 }
 
-/// Only an explicit `thinking: true` skips. The fake hub's default
-/// body for an active session omits the flag, and a missing fact is
-/// never a working session — the missing flag pages, it does not hush,
-/// and the page says the flag was not reported (idle means an
-/// explicit `false`, as ever).
-#[test]
-fn a_missing_thinking_flag_does_not_skip() {
-    let _env = crate::testutil::throwaway_home();
-    let (root, hub, mut client) = kit(&[("opus", "s1")], &[]);
-    watch_board(&root, "diego");
-    hub.ctl.lock().unwrap().sessions.insert("s1".into(), true);
-    let key = old_posted_item(&root, "opus", "s1");
-    mark(&hub, &key, "queued");
-    assert_eq!(
-        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
-        Pass::Waiting
-    );
-    let log = log_text(&root);
-    assert_eq!(
-        log.matches("alarm seat=opus cause=undelivered").count(),
-        1,
-        "a missing flag is not a working session: {log}"
-    );
-    assert!(
-        log.contains("posted, waited") && log.contains("session thinking unknown"),
-        "the page says the read did not report the flag: {log}"
-    );
-    assert!(!log.contains("session idle"), "{log}");
-}
-
 /// The pass that observes the turn end: the hub marks
 /// a queued message invoked when the turn ends — the session is no
 /// longer thinking — while the file still sits in `draining/`, because
@@ -1487,6 +1440,16 @@ fn the_page_names_the_session_fact_it_actually_read() {
     assert_eq!(
         dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
         Pass::Waiting
+    );
+    let log = log_text(&root);
+    assert_eq!(
+        log.matches("alarm seat=opus cause=undelivered").count(),
+        1,
+        "a missing flag is not a working session: {log}"
+    );
+    assert!(
+        log.contains("posted, waited") && log.contains("session thinking unknown"),
+        "the page says the read did not report the flag: {log}"
     );
     assert_eq!(
         dispatch::pass_seat(&root, "bll", &mut client).unwrap(),
@@ -2373,70 +2336,6 @@ fn a_seat_with_no_role_sleeps_and_wakes() {
     assert!(
         log.contains("wake seat=opus") && !log.contains("wake failed"),
         "{log}"
-    );
-}
-
-/// Mail to an asleep seat runs the wake — the worker's first act, a
-/// stubbed `seat-role` on PATH that writes the binding and prints the
-/// kit's awake JSON — and delivers in the same pass, clearing
-/// `asleep` and recording the delivery key that woke it.
-#[test]
-fn mail_to_an_asleep_seat_wakes_and_delivers_in_the_same_pass() {
-    let root = board_with(&[("opus", "s1")]); // s1: the binding sleep left behind
-    let kit_dir = stub_kit(
-        "wake-deliver",
-        Some(r#"{"seats":{"opus":{}}}"#),
-        Some(&wake_success(&root, "opus", "s2")),
-    );
-    let hub = FakeHub::start();
-    hub.ctl.lock().unwrap().sessions.insert("s2".into(), true);
-    let mut client = Hub::new(hub.config());
-    let _env = lock_env(&[
-        ("PATH", path_with(&kit_dir)),
-        ("SEAT_KIT", OsString::from("")),
-        ("SEAT_TMUX", OsString::from(fake_tmux())),
-        (
-            "SEAT_FAKE_STATE",
-            OsString::from(root.join("tmux.state").display().to_string()),
-        ),
-    ]);
-    let dir = seat::seat_dir(&root, "opus");
-    dstate::store_state(
-        &dir,
-        &dstate::DispatchState {
-            asleep: Some(dstate::Asleep {
-                at: "2026-10-23T00:00:00Z".into(),
-                reason: "idle 30m".into(),
-            }),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    send(&root, "opus", "wake up");
-    let key = only_key(&root, "opus");
-    mark(&hub, &key, "invoked");
-
-    assert_eq!(
-        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
-        Pass::Delivered,
-        "the wake and the delivery share one pass"
-    );
-    let state = dstate::load_state(&dir);
-    assert_eq!(state.asleep, None, "the mark is cleared");
-    assert_eq!(state.woken.map(|w| w.key), Some(key.clone()));
-    assert_eq!(n_files(&root, "opus", "archive"), 1);
-    let journal = hub.journal();
-    assert!(
-        journal.contains(&format!("POST-MSG s2 {key}")),
-        "{journal:?}"
-    );
-    assert!(
-        !journal.iter().any(|l| l.starts_with("POST-MSG s1")),
-        "the dead binding is never POSTed to"
-    );
-    assert!(
-        log_text(&root).contains("wake seat=opus"),
-        "the wake is logged"
     );
 }
 
@@ -3330,53 +3229,6 @@ fn the_sleep_kills_the_pane_the_mark_names_not_the_first_listed() {
     );
 }
 
-/// When a different live pane has taken the seat at kill time — the
-/// pane the clock timed is gone and another runs under the same name —
-/// the sleep `try_sleep` just recorded is cancelled: the mark it
-/// stored clears, nothing is killed, and the pane stands. The pass's
-/// own pane-fact check would have reset the clock; this is the swap
-/// that lands inside one pass, so the case is driven directly.
-#[test]
-fn a_sleep_is_cancelled_when_a_different_live_pane_remains() {
-    let kit_dir = stub_kit(
-        "sleep-other-live-pane",
-        Some(r#"{"seats":{"opus":{}}}"#),
-        None,
-    );
-    let mut env = lock_env(&[
-        ("PATH", path_with(&kit_dir)),
-        ("SEAT_KIT", OsString::from("")),
-        ("SEAT_TMUX", OsString::from(fake_tmux())),
-    ]);
-    let (root, _hub, mut client) = up_and_seen(&mut env, "opus", "s1", 31, QUIET);
-    let dir = seat::seat_dir(&root, "opus");
-    // The fact names a pane that is no longer live; another live pane
-    // holds the seat.
-    let mut state = dstate::load_state(&dir);
-    state.pane_id = Some("%0".into());
-    dstate::store_state(&dir, &state).unwrap();
-    let live = crate::session::live_pane_id("opus")
-        .expect("the fake multiplexer answers")
-        .expect("the pane is up");
-    assert_ne!(state.pane_id, Some(live));
-
-    let mut st = dstate::load_state(&dir);
-    crate::sleep::try_sleep(&root, "opus", "s1", &mut st, &mut client).unwrap();
-    assert_eq!(st.asleep, None, "the mark it just stored is cleared");
-    assert_eq!(st.pane_seen_at, None, "the fact clears with it");
-    assert!(
-        crate::session::running_seats(&fake_tmux())
-            .unwrap()
-            .contains("opus"),
-        "nothing was killed"
-    );
-    assert!(
-        log_text(&root).contains("cancelled=1 cause=pane-replaced"),
-        "the cancel is logged: {}",
-        log_text(&root)
-    );
-}
-
 /// `try_sleep`'s kill-then-verify tail pinned in full, all four
 /// outcomes: the kill lands (the mark stands, the fact clears); the
 /// timed pane died on its own before the kill (a refused kill whose
@@ -3482,7 +3334,13 @@ fn try_sleeps_kill_then_verify_tail_full_outputs_are_pinned() {
         st.pane_id = Some("%0".into()); // never a live id: ids start at %1
         dstate::store_state(&dir, &st).unwrap();
         let mut st = dstate::load_state(&dir);
+        let live = crate::session::live_pane_id("opus")
+            .expect("the fake multiplexer answers")
+            .expect("the pane is up");
+        assert_ne!(st.pane_id, Some(live));
         assert!(!crate::sleep::try_sleep(&root, "opus", "s1", &mut st, &mut client).unwrap());
+        assert_eq!(st.asleep, None, "the mark it just stored is cleared");
+        assert_eq!(st.pane_seen_at, None, "the fact clears with it");
         assert_eq!(
             masked_log(&root),
             "<ts> sleep seat=opus reason=idle 30m cancelled=1 cause=pane-replaced"
@@ -4066,127 +3924,6 @@ fn a_pending_sleep_on_a_missing_session_or_binding_cancels() {
     }
 }
 
-/// The script's `up` answer is a hold, not a retry: a pane runs with
-/// no phone session, so the script is not called again while that
-/// pane stands (it answers `up` precisely so the caller stops); once
-/// the pane is verifiably gone the wake runs again and delivers.
-#[test]
-fn an_up_answer_is_held_not_retried_while_the_pane_stands() {
-    let root = board_with(&[]); // the wake stub writes the binding
-    verbs::cmd_register(
-        &root,
-        "opus",
-        "sb",
-        None,
-        Some(root.display().to_string()),
-        vec!["/bin/sleep".into(), "30".into()],
-        None,
-        None,
-    )
-    .unwrap();
-    let counter = root.join("wake-calls");
-    let body = r#"
-[ "$1" = "wake" ] && [ "$2" = "opus" ] || { echo "stub: expected wake opus, got $*" >&2; exit 9; }
-n=$(cat 'COUNT' 2>/dev/null || echo 0)
-n=$((n+1))
-echo "$n" > 'COUNT'
-if [ "$n" -ge 2 ]; then
-  printf '%s\n' '{"schema_version":1,"seats":{"opus":{"url":"https://hapi.bll.dev/sessions/s2","moved_at":"2026-10-23T12:00:00Z"}}}' > 'ROOT/hapi-sessions.json'
-  printf '%s' '{"status":"awake","url":"https://hapi.bll.dev/sessions/s2"}'
-else
-  printf '%s' '{"status":"up","reason":"opus is running in its terminal, but its command resumes an old session, so it has no phone session yet"}'
-fi
-"#
-    .replace("COUNT", &counter.display().to_string())
-    .replace("ROOT", &root.display().to_string());
-    let kit_dir = stub_kit(
-        "wake-up-hold",
-        Some(r#"{"seats":{"opus":{}}}"#),
-        Some(&body),
-    );
-    let hub = FakeHub::start();
-    hub.ctl.lock().unwrap().sessions.insert("s2".into(), true);
-    let mut client = Hub::new(hub.config());
-    let _env = lock_env(&[
-        ("PATH", path_with(&kit_dir)),
-        ("SEAT_KIT", OsString::from("")),
-        ("SEAT_TMUX", OsString::from(fake_tmux())),
-        (
-            "SEAT_FAKE_STATE",
-            OsString::from(root.join("tmux.state").display().to_string()),
-        ),
-    ]);
-    let dir = seat::seat_dir(&root, "opus");
-    let calls = || {
-        std::fs::read_to_string(&counter)
-            .unwrap_or_default()
-            .trim()
-            .to_string()
-    };
-    dstate::store_state(
-        &dir,
-        &dstate::DispatchState {
-            asleep: Some(dstate::Asleep {
-                at: "2026-10-23T00:00:00Z".into(),
-                reason: "idle 30m".into(),
-            }),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    send(&root, "opus", "wake up");
-    let key = only_key(&root, "opus");
-    mark(&hub, &key, "invoked");
-
-    // The first wake answers up: one failure line, the hold recorded,
-    // the mail kept.
-    assert_eq!(
-        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
-        Pass::Blocked
-    );
-    assert_eq!(calls(), "1");
-    assert!(
-        dstate::load_state(&dir).wake_hold.is_some(),
-        "the up answer is held"
-    );
-    assert_eq!(n_files(&root, "opus", "inbox"), 1);
-    assert!(
-        log_text(&root).contains("answered up"),
-        "the reason is reported"
-    );
-
-    // The pane the script started stands: the next pass never calls
-    // the script and never re-reports.
-    crate::session::cmd_up(&root, &["opus".to_string()]).unwrap();
-    assert_eq!(
-        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
-        Pass::Blocked
-    );
-    assert_eq!(calls(), "1", "the script was not called again");
-    assert_eq!(
-        log_text(&root).matches("wake failed").count(),
-        1,
-        "the hold is not re-reported every pass"
-    );
-    assert!(
-        !hub.journal().iter().any(|l| l.starts_with("POST-MSG")),
-        "nothing was POSTed"
-    );
-
-    // The pane gone: the wake runs again and now delivers.
-    crate::session::cmd_down(&root, &["opus".to_string()]).unwrap();
-    assert_eq!(
-        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
-        Pass::Delivered
-    );
-    assert_eq!(calls(), "2", "the pane gone re-armed the wake");
-    let state = dstate::load_state(&dir);
-    assert_eq!(state.asleep, None, "woken");
-    assert_eq!(state.wake_hold, None, "the hold is spent");
-    assert_eq!(state.woken.map(|w| w.key), Some(key.clone()));
-    assert_eq!(n_files(&root, "opus", "archive"), 1);
-}
-
 /// One log line with every wall-clock time masked (the leading
 /// timestamp and any `field=<rfc3339>` inside it): every other byte
 /// of the line is pinned.
@@ -4510,6 +4247,11 @@ fi
 opus runs in its terminal resuming an old session; no phone session yet; \
 mail stays in the inbox while the pane stands";
     assert_eq!(masked_log(&root), up_line);
+    assert!(
+        dstate::load_state(&opus_dir).wake_hold.is_some(),
+        "the up answer is held"
+    );
+    assert_eq!(n_files(&root, "opus", "inbox"), 1);
     let held = std::fs::read_to_string(opus_dir.join("dispatch.json")).unwrap();
 
     // The pane the script started stands: no line, no write, no call.
