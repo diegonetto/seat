@@ -481,9 +481,8 @@ fn settle(root: &Path, owner: &str, id: &str) -> Result<Settled> {
 }
 
 /// The refusal for an id with two or more `*-<id>.msg` files in
-/// `folder` (`draining` or `inbox`): each `(seat, file)` named as
-/// `<seat>/<folder>/<file>`, joined with " and ". `draining` reads
-/// "matches two files", `inbox` "matches multiple inbox files".
+/// `folder` (`draining` or `inbox`), naming each `(seat, file)` as
+/// `<seat>/<folder>/<file>`.
 fn ambiguous_refusal<'a>(
     id: &str,
     folder: &str,
@@ -493,12 +492,11 @@ fn ambiguous_refusal<'a>(
         .map(|(seat, file)| format!("{seat}/{folder}/{file}"))
         .collect::<Vec<_>>()
         .join(" and ");
-    let what = if folder == "draining" {
-        "two files"
+    if folder == "draining" {
+        format!("id {id} matches two files: {names}")
     } else {
-        "multiple inbox files"
-    };
-    format!("id {id} matches {what}: {names}")
+        format!("id {id} matches multiple inbox files: {names}")
+    }
 }
 
 /// The refusal for an id whose only file is in `seat`'s `quarantine/`.
