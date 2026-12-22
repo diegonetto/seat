@@ -2632,17 +2632,7 @@ fn the_scan_wakes_an_asleep_seat_the_binding_no_longer_names() {
     let key = only_key(&root, "opus");
     mark(&hub, &key, "invoked");
 
-    let stop = Arc::new(AtomicBool::new(false));
-    dispatch::run(
-        &root,
-        true,
-        &stop,
-        Waits {
-            first: Duration::from_millis(5),
-            max: Duration::from_millis(5),
-        },
-    )
-    .unwrap();
+    one_pass_scan(&root);
     let state = dstate::load_state(&dir);
     assert_eq!(state.asleep, None, "woken by the scan");
     assert_eq!(state.woken.map(|w| w.key), Some(key.clone()));
@@ -2703,17 +2693,7 @@ fn the_scan_wakes_an_asleep_seat_that_also_holds_a_webhook_url() {
     let key = only_key(&root, "opus");
     mark(&hub, &key, "invoked");
 
-    let stop = Arc::new(AtomicBool::new(false));
-    dispatch::run(
-        &root,
-        true,
-        &stop,
-        Waits {
-            first: Duration::from_millis(5),
-            max: Duration::from_millis(5),
-        },
-    )
-    .unwrap();
+    one_pass_scan(&root);
     let state = dstate::load_state(&dir);
     assert_eq!(state.asleep, None, "woken by the scan, not rung");
     assert_eq!(state.woken.map(|w| w.key), Some(key.clone()));
@@ -5022,17 +5002,7 @@ fn a_pass_writes_the_heartbeat_on_a_pull_board() {
     verbs::cmd_register(&root, "parked", "sb", None, None, Vec::new(), None, None).unwrap();
     let beat = root.join("dispatch-heartbeat");
     assert!(!beat.exists(), "nothing before the first pass");
-    let stop = Arc::new(AtomicBool::new(false));
-    dispatch::run(
-        &root,
-        true,
-        &stop,
-        Waits {
-            first: Duration::from_millis(5),
-            max: Duration::from_millis(5),
-        },
-    )
-    .unwrap();
+    one_pass_scan(&root);
     let raw = std::fs::read_to_string(&beat).unwrap();
     let stamp = raw.strip_suffix('\n').unwrap_or(raw.as_str());
     assert!(
