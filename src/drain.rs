@@ -2527,9 +2527,7 @@ mod tests {
         // Remove it and make the seat directory unwritable so the
         // refusal is `settle`'s `create_dir_all` (EACCES). The lock
         // file already exists from `hold`, so `Flock::seat` still
-        // opens it. If `settle` renamed without that `create_dir_all`,
-        // the rename's `NotFound` would read as `AlreadyDone` and `done`
-        // would exit 0.
+        // opens it.
         std::fs::remove_file(dir.join("archive")).unwrap();
         if skip_mode_000() {
             return;
