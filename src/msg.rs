@@ -55,7 +55,7 @@ pub fn valid_msg_id(id: &str) -> bool {
 /// The optional `session` header is 1-64 characters of `[A-Za-z0-9-]`.
 /// Anything else in a header is an unreadable message (quarantined by
 /// the receive path), and is never written — a malformed
-/// `HAPI_SESSION_ID` is refused at `send`/`post` time instead of being
+/// `HAPI_SESSION_ID` is refused at `send` time instead of being
 /// published and then quarantined on read.
 pub fn valid_session(session: &str) -> bool {
     !session.is_empty()

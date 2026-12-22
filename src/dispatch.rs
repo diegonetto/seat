@@ -321,8 +321,8 @@ fn reconcile_stuck(
 }
 
 /// The seat's inbox mail, oldest first; an unreadable inbox reads
-/// as empty. The wake key takes the oldest entry; the scan's asleep
-/// check and the fresh-work check ask only whether any is present.
+/// as empty. Its callers, the scan's asleep check and the fresh-work
+/// check, ask only whether any mail is present.
 fn inbox_mail(dir: &Path) -> Vec<PathBuf> {
     msg::list_msg_dir(&dir.join("inbox")).unwrap_or_default()
 }

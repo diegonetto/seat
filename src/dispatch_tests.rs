@@ -898,94 +898,92 @@ fn undelivered_complete_output_through_recovery() {
 /// elapsed-time assertion makes that assumption explicit.
 #[test]
 fn undelivered_hapi_complete_page_outputs() {
-    let mut env = lock_env(&[]);
-    crate::testutil::with_throwaway_home(&mut env, |_| {
-        for (body, fail_get, fail_queued, suffix) in [
-            (
-                r#"{"session":{"active":true,"thinking":false}}"#,
-                false,
-                false,
-                " (posted, session idle for 42 min)",
-            ),
-            (
-                r#"{"session":{"active":true}}"#,
-                false,
-                false,
-                " (posted, waited 42 min, session thinking unknown)",
-            ),
-            (
-                r#"{"session":{"active":false}}"#,
-                false,
-                false,
-                " (posted, waited 42 min, session not active)",
-            ),
-            (
-                "{}",
-                true,
-                false,
-                " (posted, hub session read failed: hub: GET session s1: status 500)",
-            ),
-            (
-                r#"{"session":{"active":true,"thinking":false}}"#,
-                false,
-                true,
-                " (posted, waited 42 min, hub queued read failed: hub: queued-state: status 500 Internal Server Error)",
-            ),
-        ] {
-            let (root, hub, mut client) = kit(&[("opus", "s1")], &[]);
-            watch_board(&root, "diego");
-            {
-                let mut ctl = hub.ctl.lock().unwrap();
-                ctl.get_bodies.insert("s1".into(), body.into());
-                if fail_get {
-                    ctl.fail_get.insert("s1".into());
-                }
-                if fail_queued {
-                    ctl.fail_queued_state.insert("s1".into());
-                }
+    let _env = crate::testutil::throwaway_home();
+    for (body, fail_get, fail_queued, suffix) in [
+        (
+            r#"{"session":{"active":true,"thinking":false}}"#,
+            false,
+            false,
+            " (posted, session idle for 42 min)",
+        ),
+        (
+            r#"{"session":{"active":true}}"#,
+            false,
+            false,
+            " (posted, waited 42 min, session thinking unknown)",
+        ),
+        (
+            r#"{"session":{"active":false}}"#,
+            false,
+            false,
+            " (posted, waited 42 min, session not active)",
+        ),
+        (
+            "{}",
+            true,
+            false,
+            " (posted, hub session read failed: hub: GET session s1: status 500)",
+        ),
+        (
+            r#"{"session":{"active":true,"thinking":false}}"#,
+            false,
+            true,
+            " (posted, waited 42 min, hub queued read failed: hub: queued-state: status 500 Internal Server Error)",
+        ),
+    ] {
+        let (root, hub, mut client) = kit(&[("opus", "s1")], &[]);
+        watch_board(&root, "diego");
+        {
+            let mut ctl = hub.ctl.lock().unwrap();
+            ctl.get_bodies.insert("s1".into(), body.into());
+            if fail_get {
+                ctl.fail_get.insert("s1".into());
             }
-            let now = chrono::Utc::now();
-            let old = now - chrono::TimeDelta::seconds(2550);
-            let name = format!("{}-deadbeef.msg", old.format("%Y%m%dT%H%M%S%.6f"));
-            let key = dstate::direct_key("opus", &name);
-            mark(&hub, &key, "queued");
-            let dir = seat::seat_dir(&root, "opus");
-            let mail = dir.join("draining").join(&name);
-            std::fs::write(&mail, "unchanged mail bytes\n").unwrap();
-            let mut state = dstate::DispatchState {
-                session: Some("s1".into()),
-                ..Default::default()
-            };
-            state.items.insert(
-                key,
-                dstate::ItemState {
-                    phase: dstate::Phase::Posted,
-                    accepted_at: Some("2026-01-01T00:00:00Z".into()),
-                    working_at: None,
-                },
-            );
-            dstate::store_state(&dir, &state).unwrap();
-            let stored = std::fs::read(dir.join("dispatch.json")).unwrap();
-            let in_memory = serde_json::to_string(&state).unwrap();
-            let present = [name].into_iter().collect();
-            alarm::undelivered_hapi(
-                &root,
-                "opus",
-                &dir,
-                &mut state,
-                &present,
-                &mut client,
-                "s1",
-            )
-            .unwrap();
-            assert!(chrono::Utc::now() - now < chrono::TimeDelta::seconds(30));
-            let detail = format!("an item has waited over 15 minutes undelivered{suffix}");
-            assert_undelivered_output(&root, &[&detail], true);
-            assert_eq!(std::fs::read(dir.join("dispatch.json")).unwrap(), stored);
-            assert_eq!(serde_json::to_string(&state).unwrap(), in_memory);
-            assert_eq!(std::fs::read_to_string(&mail).unwrap(), "unchanged mail bytes\n");
+            if fail_queued {
+                ctl.fail_queued_state.insert("s1".into());
+            }
         }
-    });
+        let now = chrono::Utc::now();
+        let old = now - chrono::TimeDelta::seconds(2550);
+        let name = format!("{}-deadbeef.msg", old.format("%Y%m%dT%H%M%S%.6f"));
+        let key = dstate::direct_key("opus", &name);
+        mark(&hub, &key, "queued");
+        let dir = seat::seat_dir(&root, "opus");
+        let mail = dir.join("draining").join(&name);
+        std::fs::write(&mail, "unchanged mail bytes\n").unwrap();
+        let mut state = dstate::DispatchState {
+            session: Some("s1".into()),
+            ..Default::default()
+        };
+        state.items.insert(
+            key,
+            dstate::ItemState {
+                phase: dstate::Phase::Posted,
+                accepted_at: Some("2026-01-01T00:00:00Z".into()),
+                working_at: None,
+            },
+        );
+        dstate::store_state(&dir, &state).unwrap();
+        let stored = std::fs::read(dir.join("dispatch.json")).unwrap();
+        let in_memory = serde_json::to_string(&state).unwrap();
+        let present = [name].into_iter().collect();
+        alarm::undelivered_hapi(
+            &root,
+            "opus",
+            &dir,
+            &mut state,
+            &present,
+            &mut client,
+            "s1",
+        )
+        .unwrap();
+        assert!(chrono::Utc::now() - now < chrono::TimeDelta::seconds(30));
+        let detail = format!("an item has waited over 15 minutes undelivered{suffix}");
+        assert_undelivered_output(&root, &[&detail], true);
+        assert_eq!(std::fs::read(dir.join("dispatch.json")).unwrap(), stored);
+        assert_eq!(serde_json::to_string(&state).unwrap(), in_memory);
+        assert_eq!(std::fs::read_to_string(&mail).unwrap(), "unchanged mail bytes\n");
+    }
 }
 
 /// The frozen alarm contract, one matrix: each cause fires once (one
@@ -997,13 +995,7 @@ fn undelivered_hapi_complete_page_outputs() {
 /// can read the operator's `~/.hapi/settings.json`.
 #[test]
 fn alarm_matrix_once_per_cause_and_recovery() {
-    let mut env = lock_env(&[]);
-    crate::testutil::with_throwaway_home(&mut env, |_| {
-        alarm_matrix_once_per_cause_and_recovery_isolated()
-    });
-}
-
-fn alarm_matrix_once_per_cause_and_recovery_isolated() {
+    let _env = crate::testutil::throwaway_home();
     let (root, hub, mut client) = kit(&[("opus", "s1")], &[]);
     watch_board(&root, "diego");
     hub.ctl.lock().unwrap().sessions.insert("s1".into(), false);
@@ -1200,13 +1192,7 @@ fn old_posted_item(root: &std::path::Path, seat_name: &str, session: &str) -> St
 /// the whole case, like the alarm matrix.
 #[test]
 fn a_thinking_session_is_working_not_undelivered() {
-    let mut env = lock_env(&[]);
-    crate::testutil::with_throwaway_home(&mut env, |_| {
-        a_thinking_session_is_working_not_undelivered_isolated()
-    });
-}
-
-fn a_thinking_session_is_working_not_undelivered_isolated() {
+    let _env = crate::testutil::throwaway_home();
     let (root, hub, mut client) = kit(&[("opus", "s1")], &[]);
     watch_board(&root, "diego");
     hub.ctl.lock().unwrap().get_bodies.insert(
@@ -1320,13 +1306,7 @@ fn a_thinking_session_is_working_not_undelivered_isolated() {
 /// already did.
 #[test]
 fn a_hub_error_pages_undelivered_with_the_error_named() {
-    let mut env = lock_env(&[]);
-    crate::testutil::with_throwaway_home(&mut env, |_| {
-        a_hub_error_pages_undelivered_with_the_error_named_isolated()
-    });
-}
-
-fn a_hub_error_pages_undelivered_with_the_error_named_isolated() {
+    let _env = crate::testutil::throwaway_home();
     let (root, hub, mut client) = kit(&[("opus", "s1")], &[]);
     watch_board(&root, "diego");
     hub.ctl.lock().unwrap().get_bodies.insert(
@@ -1371,13 +1351,7 @@ fn a_hub_error_pages_undelivered_with_the_error_named_isolated() {
 /// the message already latched here).
 #[test]
 fn a_queued_read_failure_pages_with_the_error_named() {
-    let mut env = lock_env(&[]);
-    crate::testutil::with_throwaway_home(&mut env, |_| {
-        a_queued_read_failure_pages_with_the_error_named_isolated()
-    });
-}
-
-fn a_queued_read_failure_pages_with_the_error_named_isolated() {
+    let _env = crate::testutil::throwaway_home();
     let (root, hub, mut client) = kit(&[("opus", "s1")], &[]);
     watch_board(&root, "diego");
     hub.ctl.lock().unwrap().get_bodies.insert(
@@ -1420,13 +1394,7 @@ fn a_queued_read_failure_pages_with_the_error_named_isolated() {
 /// explicit `false`, as ever).
 #[test]
 fn a_missing_thinking_flag_does_not_skip() {
-    let mut env = lock_env(&[]);
-    crate::testutil::with_throwaway_home(&mut env, |_| {
-        a_missing_thinking_flag_does_not_skip_isolated()
-    });
-}
-
-fn a_missing_thinking_flag_does_not_skip_isolated() {
+    let _env = crate::testutil::throwaway_home();
     let (root, hub, mut client) = kit(&[("opus", "s1")], &[]);
     watch_board(&root, "diego");
     hub.ctl.lock().unwrap().sessions.insert("s1".into(), true);
@@ -1458,13 +1426,7 @@ fn a_missing_thinking_flag_does_not_skip_isolated() {
 /// invoked, session not thinking, past the threshold, pages.
 #[test]
 fn the_pass_that_observes_invoked_does_not_page() {
-    let mut env = lock_env(&[]);
-    crate::testutil::with_throwaway_home(&mut env, |_| {
-        the_pass_that_observes_invoked_does_not_page_isolated()
-    });
-}
-
-fn the_pass_that_observes_invoked_does_not_page_isolated() {
+    let _env = crate::testutil::throwaway_home();
     let (root, hub, mut client) = kit(&[("opus", "s1")], &[]);
     watch_board(&root, "diego");
     hub.ctl.lock().unwrap().get_bodies.insert(
@@ -1512,13 +1474,7 @@ fn the_pass_that_observes_invoked_does_not_page_isolated() {
 /// file-age page beside its `session-inactive`.
 #[test]
 fn the_page_names_the_session_fact_it_actually_read() {
-    let mut env = lock_env(&[]);
-    crate::testutil::with_throwaway_home(&mut env, |_| {
-        the_page_names_the_session_fact_it_actually_read_isolated()
-    });
-}
-
-fn the_page_names_the_session_fact_it_actually_read_isolated() {
+    let _env = crate::testutil::throwaway_home();
     let (root, hub, mut client) = kit(&[("opus", "s1"), ("bll", "s2")], &[]);
     watch_board(&root, "diego");
     // opus: active, the thinking flag missing from the answer.
@@ -1557,13 +1513,7 @@ fn the_page_names_the_session_fact_it_actually_read_isolated() {
 /// read the operator's `~/.hapi/settings.json`.
 #[test]
 fn dispatch_state_and_alarms_survive_a_reload() {
-    let mut env = lock_env(&[]);
-    crate::testutil::with_throwaway_home(&mut env, |_| {
-        dispatch_state_and_alarms_survive_a_reload_isolated()
-    });
-}
-
-fn dispatch_state_and_alarms_survive_a_reload_isolated() {
+    let _env = crate::testutil::throwaway_home();
     use std::os::unix::fs::PermissionsExt;
     let root = crate::testutil::dispatchkit::board_with(&[]);
     verbs::cmd_register(&root, "alpha", "sb", None, None, Vec::new(), None, None).unwrap();
@@ -5225,8 +5175,8 @@ fn skip_mode_000() -> bool {
 /// The hub reports both keys invoked. The good file is archived; the
 /// stuck key is not posted, not logged `delivered`, and stays
 /// `Staged`. Set that item to `Posted` and report it absent: still not
-/// posted, and the phase stays `Posted`. On main the mode-000 file is
-/// quarantined and its key is dropped.
+/// posted, and the phase stays `Posted`. It fails if the mode-000 file
+/// is quarantined and its key dropped.
 #[test]
 fn stuck_inflight_key_is_kept_unposted_and_not_marked_done() {
     use std::os::unix::fs::PermissionsExt;
@@ -5330,8 +5280,7 @@ fn stuck_inflight_key_is_kept_unposted_and_not_marked_done() {
 /// `archive/` without being read, and the key is `Done`. The same with
 /// the item already `Working` and the session reporting `thinking:
 /// true`, so `undelivered_hapi` leaves the phase `Working` until
-/// `commit_invoked`. On main the mode-000 file is quarantined and its
-/// key is dropped.
+/// `commit_invoked`.
 #[test]
 fn invoked_posted_or_working_stuck_file_is_renamed_to_archive_and_marked_done() {
     use std::os::unix::fs::PermissionsExt;
@@ -5451,7 +5400,7 @@ fn plant_mode_000(dir: &Path, name: &str) -> std::path::PathBuf {
 /// One mode-000 file and no in-flight key, on an active bound seat.
 /// Five passes, each a fresh `pass_seat` (the scan starts a worker,
 /// the worker exits Idle, the next scan loads `dispatch.json`). The
-/// log holds one `stuck` line. On the base each pass logs it: five.
+/// log holds one `stuck` line.
 #[test]
 fn a_stuck_file_on_an_idle_seat_is_logged_once_across_passes() {
     if skip_mode_000() {
@@ -5504,8 +5453,7 @@ fn a_stuck_file_on_an_idle_seat_is_logged_once_across_passes() {
 /// Stuck for two passes, then made readable and delivered, then a new
 /// unreadable file. The stuck and unstuck lines are one `stuck`, one
 /// `unstuck`, one `stuck`. The delivering pass also writes `delivered`;
-/// that line is not one of the three. On the base there is no `unstuck`
-/// line and the second pass logs `stuck` again.
+/// that line is not one of the three.
 #[test]
 fn a_stuck_file_that_recovers_logs_unstuck_and_a_second_failure_logs_again() {
     use std::os::unix::fs::PermissionsExt;
@@ -5597,8 +5545,7 @@ fn a_stuck_file_that_recovers_logs_unstuck_and_a_second_failure_logs_again() {
 
 /// A `dispatch.json` written before `stuck_logged` existed parses, and
 /// the missing field is an empty set: the first stuck pass logs once
-/// and the second does not. A parse-only check already passes on the
-/// base; the second pass is what fails there (it logs `stuck` again).
+/// and the second does not.
 #[test]
 fn an_old_dispatch_json_without_the_new_field_still_loads() {
     if skip_mode_000() {

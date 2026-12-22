@@ -169,6 +169,19 @@ pub fn with_throwaway_home<T>(env: &mut EnvGuard, body: impl FnOnce(&mut EnvGuar
     }
 }
 
+/// The guard for a test whose whole body runs under a throwaway
+/// `HOME` (the requirement `with_throwaway_home` names), for a caller
+/// with no guard of its own: `lock_env` with HOME set to a fresh
+/// `temp_root("home")`. The lock is taken before the directory is
+/// made, because `temp_root` reads HOME through `default_root`. HOME
+/// is one more guarded variable, so drop restores its previous value
+/// (or absence) on return and on unwind.
+pub fn throwaway_home() -> EnvGuard {
+    let mut env = lock_env(&[]);
+    env.set("HOME", temp_root("home").into_os_string());
+    env
+}
+
 /// Poll `pred` every 10ms until it holds; `msg` fails the test when
 /// 3s pass first (the threads the cases spawn need a moment).
 pub fn wait_for(pred: impl Fn() -> bool, msg: &str) {
@@ -804,6 +817,42 @@ mod tests {
         }));
         assert!(unwound.is_err(), "the body must have unwound");
         assert_eq!(std::env::var_os("HOME"), prev);
+    }
+
+    /// `throwaway_home` is the guard itself: while it lives HOME is a
+    /// directory under the system temp dir, not the caller's, and once
+    /// it drops — on return and on unwind — the caller's HOME is back
+    /// before the next lock holder reads it.
+    #[test]
+    fn throwaway_home_restores_home_when_the_guard_drops() {
+        let prev = {
+            let _lock = env_lock();
+            std::env::var_os("HOME")
+        };
+        let is_throwaway = || {
+            let home = std::env::var_os("HOME");
+            assert_ne!(home, prev, "HOME is not the caller's");
+            assert!(
+                Path::new(&home.expect("HOME set")).starts_with(std::env::temp_dir()),
+                "HOME lives under the system temp dir"
+            );
+        };
+        {
+            let _env = throwaway_home();
+            is_throwaway();
+        }
+        {
+            let _next_holder = env_lock();
+            assert_eq!(std::env::var_os("HOME"), prev, "back on return");
+        }
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _env = throwaway_home();
+            is_throwaway();
+            panic!("unwind with the throwaway home held");
+        }));
+        assert!(unwound.is_err(), "the body must have unwound");
+        let _next_holder = env_lock();
+        assert_eq!(std::env::var_os("HOME"), prev, "back on unwind");
     }
 
     /// wait_for polls a predicate that starts false, then returns
