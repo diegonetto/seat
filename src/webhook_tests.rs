@@ -58,24 +58,21 @@ fn kotek_dir(root: &Path) -> PathBuf {
     seat::seat_dir(root, "kotek-grokbot")
 }
 
-/// Pin one signal POST whole — the complete body and the complete
+/// Pin one signed POST whole — the complete body and the complete
 /// header block the receiver records — comparing complete outputs,
-/// not substrings. The only nondeterministic bytes are handled
-/// explicitly: the UTC `ts` and the 32-lowercase-hex `nonce` are read
-/// out of the captured body, validated for shape, and substituted
-/// back so every other byte stays pinned; the signature is recomputed
-/// over the exact captured body; the receiver's ephemeral `host:port`
-/// comes from the hook itself.
-fn pin_signal_post(hook: &FakeWebhook, hit: usize) {
+/// not substrings, given the exact bytes that follow the nonce. The
+/// only nondeterministic bytes are handled explicitly: the UTC `ts`
+/// and the 32-lowercase-hex `nonce` are read out of the captured body,
+/// validated for shape, and substituted back so every other byte stays
+/// pinned; the signature is recomputed over the exact captured body;
+/// the receiver's ephemeral `host:port` comes from the hook itself.
+fn pin_signed_post(hook: &FakeWebhook, hit: usize, after_nonce: &str) {
     let (headers, body) = hook.hits()[hit].clone();
-    let (ts, after_ts) = body
+    let (ts, nonce) = body
         .strip_prefix("{\"schema_version\":1,\"seat\":\"kotek-grokbot\",\"ts\":\"")
         .and_then(|r| r.split_once("\",\"nonce\":\""))
-        .unwrap_or_else(|| panic!("signal body does not parse: {body}"));
-    let (nonce, tail) = after_ts
-        .split_once("\"}")
-        .unwrap_or_else(|| panic!("signal body does not parse: {body}"));
-    assert_eq!(tail, "", "bytes after the closing brace: {tail:?}");
+        .and_then(|(ts, r)| Some((ts, r.strip_suffix(after_nonce)?)))
+        .unwrap_or_else(|| panic!("signed body does not parse: {body}"));
     assert_eq!(ts.len(), 20, "second-resolution UTC ts: {ts}");
     chrono::DateTime::parse_from_rfc3339(ts).expect("RFC 3339 ts");
     assert_eq!(nonce.len(), 32, "16 bytes as 32 hex chars: {nonce}");
@@ -88,7 +85,7 @@ fn pin_signal_post(hook: &FakeWebhook, hit: usize) {
     assert_eq!(
         body,
         format!(
-            "{{\"schema_version\":1,\"seat\":\"kotek-grokbot\",\"ts\":\"{ts}\",\"nonce\":\"{nonce}\"}}"
+            "{{\"schema_version\":1,\"seat\":\"kotek-grokbot\",\"ts\":\"{ts}\",\"nonce\":\"{nonce}{after_nonce}"
         ),
         "the complete body, byte for byte"
     );
@@ -105,53 +102,23 @@ fn pin_signal_post(hook: &FakeWebhook, hit: usize) {
     );
 }
 
-/// Pin one payload POST whole — the complete body and the complete
-/// header block the receiver records — the payload twin of
-/// `pin_signal_post`, normalizing the same nondeterministic bytes: the
-/// UTC `ts` and the 32-lowercase-hex `nonce` are read out of the
-/// captured body, validated for shape, and substituted back so every
-/// other byte stays pinned; the signature is recomputed over the exact
-/// captured body; the receiver's ephemeral `host:port` comes from the
-/// hook itself.
+/// Pin one signal POST whole through `pin_signed_post`: the body
+/// closes right after the nonce.
+fn pin_signal_post(hook: &FakeWebhook, hit: usize) {
+    pin_signed_post(hook, hit, "\"}");
+}
+
+/// Pin one payload POST whole through `pin_signed_post`: after the
+/// nonce come `from`, `id`, the JSON-quoted `text` and `thread`, in the
+/// payload body's exact field order.
 fn pin_payload_post(hook: &FakeWebhook, hit: usize, id: &str, text: &str) {
-    let (headers, body) = hook.hits()[hit].clone();
     let quoted_text = serde_json::to_string(text).unwrap();
-    let (ts, rest) = body
-        .strip_prefix("{\"schema_version\":1,\"seat\":\"kotek-grokbot\",\"ts\":\"")
-        .and_then(|r| r.split_once("\",\"nonce\":\""))
-        .unwrap_or_else(|| panic!("payload body does not parse: {body}"));
-    let tail = format!(
-        "\",\"from\":\"inbox\",\"id\":\"{id}\",\"text\":{quoted_text},\"thread\":\"inbox\"}}"
-    );
-    let nonce = rest
-        .strip_suffix(&tail)
-        .unwrap_or_else(|| panic!("payload body does not parse: {body}"));
-    assert_eq!(ts.len(), 20, "second-resolution UTC ts: {ts}");
-    chrono::DateTime::parse_from_rfc3339(ts).expect("RFC 3339 ts");
-    assert_eq!(nonce.len(), 32, "16 bytes as 32 hex chars: {nonce}");
-    assert!(
-        nonce
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
-        "lowercase hex nonce: {nonce}"
-    );
-    assert_eq!(
-        body,
-        format!(
-            "{{\"schema_version\":1,\"seat\":\"kotek-grokbot\",\"ts\":\"{ts}\",\"nonce\":\"{nonce}\",\"from\":\"inbox\",\"id\":\"{id}\",\"text\":{quoted_text},\"thread\":\"inbox\"}}"
+    pin_signed_post(
+        hook,
+        hit,
+        &format!(
+            "\",\"from\":\"inbox\",\"id\":\"{id}\",\"text\":{quoted_text},\"thread\":\"inbox\"}}"
         ),
-        "the complete body, byte for byte"
-    );
-    let sig = webhook::signature_hex(KEY, &body);
-    let url = hook.url();
-    let host = url.strip_prefix("http://").unwrap_or_default();
-    assert_eq!(
-        headers,
-        format!(
-            "accept-encoding: gzip\ncontent-length: {}\nuser-agent: ureq/3.4.2\naccept: */*\nhost: {host}\ncontent-type: application/json\nx-memo-signature: sha256={sig}\n",
-            body.len()
-        ),
-        "the complete header block, line for line"
     );
 }
 
@@ -300,33 +267,10 @@ fn payload_doorbell_ports_the_python_cases() {
     // carry-once: exactly one payload POST, the exact body and signature.
     let carried = hq_mail(&root, "hello Mariola", "abcdef12", "inbox", false);
     assert!(webhook::ring_once(&root, seat_name, &payload_cfg(&hook.url()), &no_sleep).unwrap());
-    let (headers, body) = hook.hits()[0].clone();
     // The exact serialization and field order of the Python doorbell's
-    // `json.dumps(..., ensure_ascii=False, separators=(",", ":"))`.
-    let (ts, nonce) = body
-        .strip_prefix("{\"schema_version\":1,\"seat\":\"kotek-grokbot\",\"ts\":\"")
-        .and_then(|r| r.split_once("\",\"nonce\":\""))
-        .and_then(|(ts, r)| {
-            r.split_once("\",\"from\":\"inbox\",\"id\":\"abcdef12\",\"text\":\"hello Mariola\",\"thread\":\"inbox\"}")
-                .map(|(nonce, tail)| (ts.to_string(), (nonce, tail)))
-        })
-        .map(|(ts, (nonce, tail))| {
-            assert_eq!(tail, "");
-            (ts, nonce.to_string())
-        })
-        .unwrap_or_else(|| panic!("payload body shape: {body}"));
-    assert!(ts.len() == 20 && ts.ends_with('Z'), "UTC ts: {ts}");
-    assert_eq!(nonce.len(), 32);
-    assert!(nonce.bytes().all(|b| b.is_ascii_hexdigit()));
-    assert!(headers.contains(
-        format!(
-            "x-memo-signature: sha256={}",
-            webhook::signature_hex(KEY, &body)
-        )
-        .as_str()
-    ));
-    assert!(headers.contains("content-type: application/json"));
-    assert!(!headers.contains("authorization:"));
+    // `json.dumps(..., ensure_ascii=False, separators=(",", ":"))`, and
+    // the complete header block: no authorization header among them.
+    pin_payload_post(&hook, 0, "abcdef12", "hello Mariola");
     assert_eq!(
         webhook::id_list(&kotek_dir(&root).join(webhook::DELIVERED_FILE)),
         ["abcdef12".to_string()]
@@ -669,19 +613,24 @@ fn a_worker_spawned_with_stop_set_still_completes_its_first_pass() {
     assert_eq!(hook.hits().len(), 1, "exactly the first pass, then stop");
 }
 
-/// The re-ring wait's new-mail arm: a file the burst has not rung that
-/// appears while the worker sleeps out an hour-long backoff wakes it
-/// at once, and the next pass rings the new mail. Every output of both
-/// passes is pinned whole: both POSTs by `pin_payload_post`, the
-/// persisted state after each pass by `pin_ring_state` (the hour cap
-/// doubling holds at the hour), the id records' exact
-/// bytes, and the complete log: the undelivered alarm the first pass
-/// fires (the month-old fixture mail was undelivered when that pass
-/// started), one `delivered` line per POST. The alarm latch stays set,
-/// because the second pass's new mail was still undelivered when it
-/// started.
-#[test]
-fn new_mail_wakes_the_re_ring_wait() {
+/// What `open_hour_burst` leaves its re-ring test: the receiver, the
+/// board, kotek's seat dir, the flag the worker sets on exit, and the
+/// worker's stop flag (the worker holds a clone).
+struct OpenBurst {
+    hook: FakeWebhook,
+    root: PathBuf,
+    dir: PathBuf,
+    done: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+}
+
+/// The re-ring tests' shared first pass: kotek's board with one
+/// verified inbox mail, a payload worker on hour-long waits, and that
+/// worker's first pass pinned whole — its one POST by
+/// `pin_payload_post`, the hour burst it opened by `pin_ring_state`,
+/// and both id records' exact bytes. The worker is then asleep in the
+/// burst's hour wait.
+fn open_hour_burst() -> OpenBurst {
     let hook = FakeWebhook::start();
     let root = kotek_board(&hook.url());
     hq_mail(&root, "ring me", "abcdef12", "inbox", false);
@@ -716,6 +665,35 @@ fn new_mail_wakes_the_re_ring_wait() {
         std::fs::read_to_string(dir.join("webhook-attempted.json")).unwrap(),
         "[\"abcdef12\"]\n"
     );
+    OpenBurst {
+        hook,
+        root,
+        dir,
+        done,
+        stop,
+    }
+}
+
+/// The re-ring wait's new-mail arm: a file the burst has not rung that
+/// appears while the worker sleeps out an hour-long backoff wakes it
+/// at once, and the next pass rings the new mail. Every output of both
+/// passes is pinned whole: both POSTs by `pin_payload_post`, the
+/// persisted state after each pass by `pin_ring_state` (the hour cap
+/// doubling holds at the hour), the id records' exact
+/// bytes, and the complete log: the undelivered alarm the first pass
+/// fires (the month-old fixture mail was undelivered when that pass
+/// started), one `delivered` line per POST. The alarm latch stays set,
+/// because the second pass's new mail was still undelivered when it
+/// started.
+#[test]
+fn new_mail_wakes_the_re_ring_wait() {
+    let OpenBurst {
+        hook,
+        root,
+        dir,
+        done,
+        stop,
+    } = open_hour_burst();
     let second = chrono::Utc::now();
     hq_mail(&root, "second note", "99999999", "inbox", false);
     wait_for(|| hook.hits().len() == 2, "new mail did not wake the wait");
@@ -765,40 +743,13 @@ fn new_mail_wakes_the_re_ring_wait() {
 /// closing pass, which found nothing old and undelivered.
 #[test]
 fn an_emptied_inbox_ends_the_re_ring_wait() {
-    let hook = FakeWebhook::start();
-    let root = kotek_board(&hook.url());
-    hq_mail(&root, "ring me", "abcdef12", "inbox", false);
-    let dir = kotek_dir(&root);
-    let cfg = payload_cfg(&hook.url());
-    let done = Arc::new(AtomicBool::new(false));
-    let (r, d) = (root.clone(), Arc::clone(&done));
-    let stop = Arc::new(AtomicBool::new(false));
-    let start = chrono::Utc::now();
-    std::thread::spawn(move || {
-        webhook::worker_loop(r, "kotek-grokbot".into(), stop, hour_waits(), Some(cfg));
-        d.store(true, Ordering::SeqCst);
-    });
-    wait_for(|| hook.hits().len() == 1, "the first ring never happened");
-    wait_for(
-        || load_state(&dir).ring.is_some(),
-        "the first pass never recorded its burst",
-    );
-    pin_payload_post(&hook, 0, "abcdef12", "ring me");
-    pin_ring_state(
-        &dir,
-        &[format!("{MAIL_TS}-abcdef12.msg")],
-        3_600_000,
-        start,
-        chrono::Utc::now(),
-    );
-    assert_eq!(
-        std::fs::read_to_string(dir.join(webhook::DELIVERED_FILE)).unwrap(),
-        "[\"abcdef12\"]\n"
-    );
-    assert_eq!(
-        std::fs::read_to_string(dir.join("webhook-attempted.json")).unwrap(),
-        "[\"abcdef12\"]\n"
-    );
+    let OpenBurst {
+        hook,
+        root,
+        dir,
+        done,
+        ..
+    } = open_hour_burst();
     std::fs::remove_file(dir.join("inbox").join(format!("{MAIL_TS}-abcdef12.msg"))).unwrap();
     wait_for(
         || done.load(Ordering::SeqCst),
@@ -844,40 +795,13 @@ fn an_emptied_inbox_ends_the_re_ring_wait() {
 /// owed).
 #[test]
 fn a_persisted_state_change_wakes_the_re_ring_wait() {
-    let hook = FakeWebhook::start();
-    let root = kotek_board(&hook.url());
-    hq_mail(&root, "ring me", "abcdef12", "inbox", false);
-    let dir = kotek_dir(&root);
-    let cfg = payload_cfg(&hook.url());
-    let done = Arc::new(AtomicBool::new(false));
-    let stop = Arc::new(AtomicBool::new(false));
-    let (r, d, s) = (root.clone(), Arc::clone(&done), Arc::clone(&stop));
-    let start = chrono::Utc::now();
-    std::thread::spawn(move || {
-        webhook::worker_loop(r, "kotek-grokbot".into(), s, hour_waits(), Some(cfg));
-        d.store(true, Ordering::SeqCst);
-    });
-    wait_for(|| hook.hits().len() == 1, "the first ring never happened");
-    wait_for(
-        || load_state(&dir).ring.is_some(),
-        "the first pass never recorded its burst",
-    );
-    pin_payload_post(&hook, 0, "abcdef12", "ring me");
-    pin_ring_state(
-        &dir,
-        &[format!("{MAIL_TS}-abcdef12.msg")],
-        3_600_000,
-        start,
-        chrono::Utc::now(),
-    );
-    assert_eq!(
-        std::fs::read_to_string(dir.join(webhook::DELIVERED_FILE)).unwrap(),
-        "[\"abcdef12\"]\n"
-    );
-    assert_eq!(
-        std::fs::read_to_string(dir.join("webhook-attempted.json")).unwrap(),
-        "[\"abcdef12\"]\n"
-    );
+    let OpenBurst {
+        hook,
+        root,
+        dir,
+        done,
+        stop,
+    } = open_hour_burst();
     let cleared = chrono::Utc::now();
     let mut state = load_state(&dir);
     state.ring = None;
@@ -1004,40 +928,13 @@ fn the_cached_deadline_wakes_the_re_ring_wait() {
 /// pinned whole.
 #[test]
 fn an_unreadable_deadline_rewritten_on_disk_never_wakes_the_wait() {
-    let hook = FakeWebhook::start();
-    let root = kotek_board(&hook.url());
-    hq_mail(&root, "ring me", "abcdef12", "inbox", false);
-    let dir = kotek_dir(&root);
-    let cfg = payload_cfg(&hook.url());
-    let done = Arc::new(AtomicBool::new(false));
-    let stop = Arc::new(AtomicBool::new(false));
-    let (r, d, s) = (root.clone(), Arc::clone(&done), Arc::clone(&stop));
-    let start = chrono::Utc::now();
-    std::thread::spawn(move || {
-        webhook::worker_loop(r, "kotek-grokbot".into(), s, hour_waits(), Some(cfg));
-        d.store(true, Ordering::SeqCst);
-    });
-    wait_for(|| hook.hits().len() == 1, "the first ring never happened");
-    wait_for(
-        || load_state(&dir).ring.is_some(),
-        "the first pass never recorded its burst",
-    );
-    pin_payload_post(&hook, 0, "abcdef12", "ring me");
-    pin_ring_state(
-        &dir,
-        &[format!("{MAIL_TS}-abcdef12.msg")],
-        3_600_000,
-        start,
-        chrono::Utc::now(),
-    );
-    assert_eq!(
-        std::fs::read_to_string(dir.join(webhook::DELIVERED_FILE)).unwrap(),
-        "[\"abcdef12\"]\n"
-    );
-    assert_eq!(
-        std::fs::read_to_string(dir.join("webhook-attempted.json")).unwrap(),
-        "[\"abcdef12\"]\n"
-    );
+    let OpenBurst {
+        hook,
+        root,
+        dir,
+        done,
+        stop,
+    } = open_hour_burst();
     // Readable JSON, unreadable timestamp.
     let mut state = load_state(&dir);
     state.ring.as_mut().unwrap().next_at = Some("not-a-timestamp".into());
@@ -1094,40 +991,13 @@ fn an_unreadable_deadline_rewritten_on_disk_never_wakes_the_wait() {
 #[test]
 fn a_readable_expired_deadline_rewritten_on_disk_never_wakes_the_wait() {
     const EXPIRED: &str = "2000-01-01T00:00:00Z";
-    let hook = FakeWebhook::start();
-    let root = kotek_board(&hook.url());
-    hq_mail(&root, "ring me", "abcdef12", "inbox", false);
-    let dir = kotek_dir(&root);
-    let cfg = payload_cfg(&hook.url());
-    let done = Arc::new(AtomicBool::new(false));
-    let stop = Arc::new(AtomicBool::new(false));
-    let (r, d, s) = (root.clone(), Arc::clone(&done), Arc::clone(&stop));
-    let start = chrono::Utc::now();
-    std::thread::spawn(move || {
-        webhook::worker_loop(r, "kotek-grokbot".into(), s, hour_waits(), Some(cfg));
-        d.store(true, Ordering::SeqCst);
-    });
-    wait_for(|| hook.hits().len() == 1, "the first ring never happened");
-    wait_for(
-        || load_state(&dir).ring.is_some(),
-        "the first pass never recorded its burst",
-    );
-    pin_payload_post(&hook, 0, "abcdef12", "ring me");
-    pin_ring_state(
-        &dir,
-        &[format!("{MAIL_TS}-abcdef12.msg")],
-        3_600_000,
-        start,
-        chrono::Utc::now(),
-    );
-    assert_eq!(
-        std::fs::read_to_string(dir.join(webhook::DELIVERED_FILE)).unwrap(),
-        "[\"abcdef12\"]\n"
-    );
-    assert_eq!(
-        std::fs::read_to_string(dir.join("webhook-attempted.json")).unwrap(),
-        "[\"abcdef12\"]\n"
-    );
+    let OpenBurst {
+        hook,
+        root,
+        dir,
+        done,
+        stop,
+    } = open_hour_burst();
     for round in 0..2 {
         let mut state = load_state(&dir);
         state.ring.as_mut().unwrap().next_at = Some(EXPIRED.into());
