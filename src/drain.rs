@@ -329,22 +329,14 @@ pub fn done(root: &Path, caller: Option<&str>, ids: &[String], err: &mut dyn Wri
             }
         };
         let owner = if staged.len() > 1 {
-            let both = staged
-                .iter()
-                .map(|(s, f)| format!("{s}/draining/{f}"))
-                .collect::<Vec<_>>()
-                .join(" and ");
-            refusals.push(format!("id {id} matches two files: {both}"));
+            let pairs = staged.iter().map(|(s, f)| (s.as_str(), f.as_str()));
+            refusals.push(ambiguous_refusal(id, "draining", pairs));
             continue;
         } else if let Some((seat_name, _)) = staged.into_iter().next() {
             seat_name
         } else if inbox.len() > 1 {
-            let names = inbox
-                .iter()
-                .map(|(s, f)| format!("{s}/inbox/{f}"))
-                .collect::<Vec<_>>()
-                .join(" and ");
-            refusals.push(format!("id {id} matches multiple inbox files: {names}"));
+            let pairs = inbox.iter().map(|(s, f)| (s.as_str(), f.as_str()));
+            refusals.push(ambiguous_refusal(id, "inbox", pairs));
             continue;
         } else if let Some((seat_name, _)) = inbox.into_iter().next() {
             seat_name
@@ -352,9 +344,7 @@ pub fn done(root: &Path, caller: Option<&str>, ids: &[String], err: &mut dyn Wri
             // Archive still outranks quarantine below.
             continue;
         } else if let Some((seat_name, _)) = quarantined.into_iter().next() {
-            refusals.push(format!(
-                "id {id} is in {seat_name}/quarantine; it was never delivered"
-            ));
+            refusals.push(quarantine_refusal(id, &seat_name));
             continue;
         } else {
             refusals.push(format!("id {id} is not on this board"));
@@ -435,14 +425,8 @@ fn settle(root: &Path, owner: &str, id: &str) -> Result<Settled> {
     let _lock = seat::Flock::seat(&dir, owner)?;
     let staged = matching(&dir, id, "draining")?;
     if staged.len() > 1 {
-        let both = staged
-            .iter()
-            .map(|f| format!("{owner}/draining/{f}"))
-            .collect::<Vec<_>>()
-            .join(" and ");
-        return Ok(Settled::Refused(format!(
-            "id {id} matches two files: {both}"
-        )));
+        let pairs = staged.iter().map(|f| (owner, f.as_str()));
+        return Ok(Settled::Refused(ambiguous_refusal(id, "draining", pairs)));
     }
     if let Some(file) = staged.into_iter().next() {
         let src = dir.join("draining").join(&file);
@@ -465,14 +449,8 @@ fn settle(root: &Path, owner: &str, id: &str) -> Result<Settled> {
     // an archived copy of the id. Archive still outranks quarantine.
     let inbox = matching(&dir, id, "inbox")?;
     if inbox.len() > 1 {
-        let names = inbox
-            .iter()
-            .map(|f| format!("{owner}/inbox/{f}"))
-            .collect::<Vec<_>>()
-            .join(" and ");
-        return Ok(Settled::Refused(format!(
-            "id {id} matches multiple inbox files: {names}"
-        )));
+        let pairs = inbox.iter().map(|f| (owner, f.as_str()));
+        return Ok(Settled::Refused(ambiguous_refusal(id, "inbox", pairs)));
     }
     if let Some(file) = inbox.into_iter().next() {
         // Payload retirement, and only that: a seat with the
@@ -496,12 +474,36 @@ fn settle(root: &Path, owner: &str, id: &str) -> Result<Settled> {
         return Ok(Settled::AlreadyDone); // already done: success, nothing moves
     }
     if !matching(&dir, id, "quarantine")?.is_empty() {
-        return Ok(Settled::Refused(format!(
-            "id {id} is in {owner}/quarantine; it was never delivered"
-        )));
+        return Ok(Settled::Refused(quarantine_refusal(id, owner)));
     }
     // Nowhere under the lock: a racing done took it. Success.
     Ok(Settled::AlreadyDone)
+}
+
+/// The refusal for an id with two or more `*-<id>.msg` files in
+/// `folder` (`draining` or `inbox`): each `(seat, file)` named as
+/// `<seat>/<folder>/<file>`, joined with " and ". `draining` reads
+/// "matches two files", `inbox` "matches multiple inbox files".
+fn ambiguous_refusal<'a>(
+    id: &str,
+    folder: &str,
+    files: impl Iterator<Item = (&'a str, &'a str)>,
+) -> String {
+    let names = files
+        .map(|(seat, file)| format!("{seat}/{folder}/{file}"))
+        .collect::<Vec<_>>()
+        .join(" and ");
+    let what = if folder == "draining" {
+        "two files"
+    } else {
+        "multiple inbox files"
+    };
+    format!("id {id} matches {what}: {names}")
+}
+
+/// The refusal for an id whose only file is in `seat`'s `quarantine/`.
+fn quarantine_refusal(id: &str, seat: &str) -> String {
+    format!("id {id} is in {seat}/quarantine; it was never delivered")
 }
 
 /// Stamp `last_drained`, reporting a failure instead of returning it:
