@@ -1227,9 +1227,9 @@ fn wait_for_slow(pred: impl Fn() -> bool, msg: &str) {
 /// 401 (no `webhook.auth` staged) followed by `webhook.auth` written
 /// while the message is still in `inbox/` — the bot never drained, the
 /// burst stayed open — sends the next ring with the Authorization
-/// header, and it succeeds. Fails on main, where the worker loads its
-/// config once at spawn and reuses it for the whole burst: every later
-/// ring goes out bearer-less and fails again.
+/// header, and it succeeds. A worker that loads its config once at
+/// spawn and reuses it for the whole burst fails it: every later ring
+/// goes out bearer-less and fails again.
 #[test]
 fn a_webhook_auth_written_mid_burst_is_sent_by_the_next_ring() {
     let _env = lock_env(&[(HTTP_ENV, OsString::from("1"))]);
@@ -1319,8 +1319,7 @@ fn a_webhook_auth_written_mid_burst_is_sent_by_the_next_ring() {
 /// 401 rings in a row leave four lines (each ending in the auth hint),
 /// and the `webhook-failing` alarm still fires exactly once — strike
 /// 3 logs its line and fires the alarm, strike 4 logs its line and
-/// stays silent (the latch holds). On main strikes 3 and 4 log
-/// nothing: two lines and the alarm were the whole trace.
+/// stays silent (the latch holds).
 #[test]
 fn four_failed_rings_log_four_failure_lines_and_fire_the_alarm_once() {
     let hook = FakeWebhook::start();
@@ -1388,8 +1387,8 @@ fn four_failed_rings_log_four_failure_lines_and_fire_the_alarm_once() {
 /// makes the next due ring write one `failure` line naming the missing
 /// file, send nothing, and touch no state — the burst's rung list and
 /// backoff stand exactly as the last good ring left them — and once
-/// the file is restored the following ring succeeds. On main the
-/// worker never re-reads its files, so it rings on with the config it
+/// the file is restored the following ring succeeds. A worker that
+/// never re-reads its files fails it: it rings on with the config it
 /// was spawned with and the missing-file line never appears.
 #[test]
 fn a_failed_reload_mid_burst_skips_the_ring_not_the_worker() {
@@ -1500,13 +1499,7 @@ fn ack_cfg(hook_url: &str, ack_url: &str) -> WebhookConfig {
 /// the log.
 #[test]
 fn hq_receipt_follows_each_payload_delivery_when_marked() {
-    let mut env = lock_env(&[]);
-    crate::testutil::with_throwaway_home(&mut env, |_| {
-        hq_receipt_follows_each_payload_delivery_when_marked_isolated()
-    });
-}
-
-fn hq_receipt_follows_each_payload_delivery_when_marked_isolated() {
+    let _env = crate::testutil::throwaway_home();
     let hook = FakeWebhook::start(); // the payload POSTs
     let hq = FakeWebhook::start(); // the receipt POSTs
     let root = kotek_board(&hook.url());
@@ -1580,13 +1573,7 @@ fn hq_receipt_follows_each_payload_delivery_when_marked_isolated() {
 /// receiver.
 #[test]
 fn a_failed_hq_receipt_is_best_effort_and_never_resent() {
-    let mut env = lock_env(&[]);
-    crate::testutil::with_throwaway_home(&mut env, |_| {
-        a_failed_hq_receipt_is_best_effort_and_never_resent_isolated()
-    });
-}
-
-fn a_failed_hq_receipt_is_best_effort_and_never_resent_isolated() {
+    let _env = crate::testutil::throwaway_home();
     let hook = FakeWebhook::start();
     let hq = FakeWebhook::start();
     hq.ctl.lock().unwrap().status = 500; // the ingest refuses
@@ -1645,13 +1632,7 @@ fn absolute_location(landed: &FakeWebhook, scheme: &str) -> String {
 /// request. HOME is a throwaway so the ingest env is the test's.
 #[test]
 fn hq_receipt_redirect_is_not_followed() {
-    let mut env = lock_env(&[]);
-    crate::testutil::with_throwaway_home(&mut env, |_| {
-        hq_receipt_redirect_is_not_followed_isolated()
-    });
-}
-
-fn hq_receipt_redirect_is_not_followed_isolated() {
+    let _env = crate::testutil::throwaway_home();
     ingest_env_file();
     for status in [301_u16, 302, 303] {
         for scheme in ["http", "https"] {
@@ -1689,13 +1670,7 @@ fn hq_receipt_redirect_is_not_followed_isolated() {
 /// argument, with nothing sent to the Location host.
 #[test]
 fn hq_receipt_redirect_keeps_the_access_headers_on_the_first_request() {
-    let mut env = lock_env(&[]);
-    crate::testutil::with_throwaway_home(&mut env, |_| {
-        hq_receipt_redirect_keeps_the_access_headers_on_the_first_request_isolated()
-    });
-}
-
-fn hq_receipt_redirect_keeps_the_access_headers_on_the_first_request_isolated() {
+    let _env = crate::testutil::throwaway_home();
     ingest_env_file();
     let hq = FakeWebhook::start();
     let landed = FakeWebhook::start();
@@ -1729,13 +1704,7 @@ fn hq_receipt_redirect_keeps_the_access_headers_on_the_first_request_isolated() 
 /// secret, and the next ring sends no second receipt.
 #[test]
 fn hq_receipt_redirect_logs_failure_without_the_secret() {
-    let mut env = lock_env(&[]);
-    crate::testutil::with_throwaway_home(&mut env, |_| {
-        hq_receipt_redirect_logs_failure_without_the_secret_isolated()
-    });
-}
-
-fn hq_receipt_redirect_logs_failure_without_the_secret_isolated() {
+    let _env = crate::testutil::throwaway_home();
     let hook = FakeWebhook::start();
     let hq = FakeWebhook::start();
     let landed = FakeWebhook::start();
@@ -1784,33 +1753,30 @@ fn hq_receipt_redirect_logs_failure_without_the_secret_isolated() {
 /// no other spelling.
 #[test]
 fn a_missing_ingest_env_names_the_home_path() {
-    let mut env = lock_env(&[]);
-    crate::testutil::with_throwaway_home(&mut env, |_| {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .expect("HOME set");
-        let err =
-            webhook::hq_receipt("https://hq.invalid/", "kotek-grokbot", "abcdef12").unwrap_err();
-        assert_eq!(
-            err,
-            format!(
-                "no readable {}: No such file or directory (os error 2)",
-                home.join(".config")
-                    .join("bll-ingest")
-                    .join("env")
-                    .display()
-            ),
-            "the error names the HOME-derived path"
-        );
-    });
+    let _env = crate::testutil::throwaway_home();
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .expect("HOME set");
+    let err = webhook::hq_receipt("https://hq.invalid/", "kotek-grokbot", "abcdef12").unwrap_err();
+    assert_eq!(
+        err,
+        format!(
+            "no readable {}: No such file or directory (os error 2)",
+            home.join(".config")
+                .join("bll-ingest")
+                .join("env")
+                .display()
+        ),
+        "the error names the HOME-derived path"
+    );
 }
 
 /// One `rung` line per successful signal ring, and none for anything
 /// else: the first ring names the ids it newly covers (in send-time
 /// order), a failed ring writes only its `failure` line, a re-ring
 /// with nothing new names the present ids, and new mail mid-burst is
-/// the only id the next ring's line carries. On main the `Ok(true)`
-/// arm logged nothing in signal mode.
+/// the only id the next ring's line carries. It fails if the
+/// `Ok(true)` arm logs nothing in signal mode.
 #[test]
 fn a_successful_signal_ring_logs_one_rung_line() {
     let hook = FakeWebhook::start();
@@ -1893,8 +1859,7 @@ fn a_successful_signal_ring_logs_one_rung_line() {
 /// `alarm::undelivered` does not fire even for mail whose header `ts`
 /// is a month old. Once the file's mtime moves into the past the same
 /// file is present again, a `ring_pass` rings it though no new mail
-/// arrived, and the next `--lease` prints it again. On main a lease did
-/// not exist and the month-old mail paged and rang at once.
+/// arrived, and the next `--lease` prints it again.
 #[test]
 fn held_mail_is_owed_by_nobody_until_its_lease_passes() {
     let hook = FakeWebhook::start();

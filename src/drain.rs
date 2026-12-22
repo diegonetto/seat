@@ -2285,8 +2285,7 @@ mod tests {
 
     /// chmod 000 on alpha's token: gamma's mail is delivered, alpha's
     /// stays in `draining/`, nothing is quarantined, and `stuck` names
-    /// alpha's file. After chmod 600 the next receive delivers it. On
-    /// main alpha's mail is quarantined.
+    /// alpha's file. After chmod 600 the next receive delivers it.
     #[test]
     fn unreadable_sender_token_skips_that_mail_and_delivers_the_rest() {
         use std::os::unix::fs::PermissionsExt;
@@ -2333,8 +2332,8 @@ mod tests {
             .is_empty());
     }
 
-    /// The same shape with chmod 000 on one staged `.msg`. On main that
-    /// file is quarantined.
+    /// The same shape with chmod 000 on one staged `.msg`. It fails if
+    /// that file is quarantined.
     #[test]
     fn unreadable_msg_file_skips_that_file_and_delivers_the_rest() {
         use std::os::unix::fs::PermissionsExt;
@@ -2397,7 +2396,7 @@ mod tests {
 
     /// A dangling symlink and a directory whose name ends in `.msg`,
     /// planted in `draining/` beside one valid message, do not block
-    /// the seat. On main both are quarantined.
+    /// the seat. It fails if either is quarantined.
     #[test]
     fn a_dangling_symlink_and_a_directory_named_like_mail_do_not_block_the_seat() {
         let root = setup();
@@ -2442,8 +2441,7 @@ mod tests {
         assert_eq!(msg::list_msg_dir(&draining).unwrap().len(), 2);
     }
 
-    /// A non-UTF-8 token is a bad mark, not a stuck file. Passes on
-    /// main by design: every token error there is a bad mark.
+    /// A non-UTF-8 token is a bad mark, not a stuck file.
     #[test]
     fn non_utf8_sender_token_is_quarantined_as_bad_mark() {
         let root = setup();
@@ -2529,8 +2527,9 @@ mod tests {
         // Remove it and make the seat directory unwritable so the
         // refusal is `settle`'s `create_dir_all` (EACCES). The lock
         // file already exists from `hold`, so `Flock::seat` still
-        // opens it. On main that rename's `NotFound` is `AlreadyDone`
-        // and `done` exits 0.
+        // opens it. If `settle` renamed without that `create_dir_all`,
+        // the rename's `NotFound` would read as `AlreadyDone` and `done`
+        // would exit 0.
         std::fs::remove_file(dir.join("archive")).unwrap();
         if skip_mode_000() {
             return;

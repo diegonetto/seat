@@ -265,5 +265,5 @@ mod tests {
 
     // The identity-rule cases themselves (bound as self, bound as
     // another seat refused, unbound explicit, unbound omitted → inbox)
-    // are covered end to end by the `cmd_send` tests in verbs.rs.
+    // are covered end to end by the `cmd_send` tests in verbs_tests.rs.
 }
