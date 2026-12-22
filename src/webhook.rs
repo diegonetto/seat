@@ -159,6 +159,23 @@ pub(crate) fn signature_hex(key: &str, body: &str) -> String {
     hex::encode(mac.finalize().into_bytes())
 }
 
+/// The agent for a POST that follows no redirect, with `timeout`
+/// over the whole request. Not `http_agent`: that helper keeps
+/// ureq's default of 10 redirects. Zero here returns the 3xx as this
+/// response, so a 3xx whose Location returns 2xx never counts as a
+/// delivery, and the POST body is not replayed. `RedirectFailed` is
+/// ureq's refusal to replay a 307/308 body, and it runs only while a
+/// redirect is followed.
+fn no_redirect_agent(timeout: Duration) -> ureq::Agent {
+    ureq::Agent::new_with_config(
+        ureq::config::Config::builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(timeout))
+            .max_redirects(0)
+            .build(),
+    )
+}
+
 /// One POST with the shared headers. A signal retries 3x (the
 /// script's `2*attempt` backoff between); a payload POST is attempted
 /// exactly once (at most once per message). A redirect is not
@@ -170,16 +187,7 @@ pub(crate) fn post(
     attempts: usize,
     sleeper: &dyn Fn(Duration),
 ) -> std::result::Result<(), String> {
-    // Not `http_agent`: that helper keeps ureq's default of 10
-    // redirects, so a 3xx whose Location returns 2xx would count as
-    // delivery.
-    let agent = ureq::Agent::new_with_config(
-        ureq::config::Config::builder()
-            .http_status_as_error(false)
-            .timeout_global(Some(HTTP_TIMEOUT))
-            .max_redirects(0)
-            .build(),
-    );
+    let agent = no_redirect_agent(HTTP_TIMEOUT);
     let sig = signature_hex(&cfg.key, body);
     let mut last = String::new();
     for attempt in 1..=attempts {
@@ -247,18 +255,7 @@ pub(crate) fn hq_receipt(
     message_id: &str,
 ) -> std::result::Result<(), String> {
     let (client_id, client_secret) = ingest_env()?;
-    // Not `http_agent`: that helper keeps ureq's default of 10
-    // redirects. Zero here returns the 3xx as this response, so the
-    // POST body is not replayed. `RedirectFailed` is ureq's refusal
-    // to replay a 307/308 body, and it runs only while a redirect
-    // is followed.
-    let agent = ureq::Agent::new_with_config(
-        ureq::config::Config::builder()
-            .http_status_as_error(false)
-            .timeout_global(Some(HQ_RECEIPT_TIMEOUT))
-            .max_redirects(0)
-            .build(),
-    );
+    let agent = no_redirect_agent(HQ_RECEIPT_TIMEOUT);
     // Python `json.dumps` default separators: a space after each colon.
     let body = format!(
         "{{\"seat\": {}, \"message_id\": {}}}",
