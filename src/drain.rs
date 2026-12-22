@@ -1386,9 +1386,8 @@ mod tests {
     /// `inbox/` is refused (`read it first`) and nothing moves; a
     /// malformed id is refused on its own while the well-formed id
     /// beside it still archives.
-    /// The three held files are leased, and `done` takes a leased file
-    /// as happily as an expired one: the lease holds a `read` off
-    /// leased mail, never the bot's own done.
+    /// The three held files are leased, and `done` takes them: the
+    /// lease holds a `read` off leased mail, never the bot's own done.
     #[test]
     fn done_archives_exactly_the_named_ids() {
         let root = setup();

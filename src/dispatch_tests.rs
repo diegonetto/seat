@@ -115,7 +115,8 @@ fn queued_then_invoked_commits_exactly_that_item() {
     assert_eq!(n_files(&root, "opus", "archive"), 2);
 }
 
-/// The resume case of the same rule: the invoked mark the ending
+/// Invoked while the session is inactive does not commit, and the
+/// resume case is the same rule: the invoked mark the ending
 /// session left must not commit even once the session is active again
 /// (a resume can keep the same session id) — the item is re-sent under
 /// a new delivery key, and only the new key's invocation archives it.
