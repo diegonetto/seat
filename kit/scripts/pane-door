@@ -18,7 +18,9 @@ The wrapper refuses a different file. It never passes ttyd -a, -c, or -S.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -26,6 +28,7 @@ import signal
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -422,6 +425,12 @@ def build_grid(names: list[str]) -> str:
         "  });\n"
         '  window.addEventListener("resize", layout);\n'
         "  layout();\n"
+        "  // hq cannot read this page, so it asks. The tiles report their own status.\n"
+        '  window.addEventListener("message", (ev) => {\n'
+        '    if (ev.origin !== "https://hq.bll.dev" || !ev.source) return;\n'
+        '    if (!ev.data || ev.data.type !== "bll-door-ping") return;\n'
+        '    ev.source.postMessage({ type: "bll-door", seat: "gallery", live: true }, ev.origin);\n'
+        "  });\n"
         "})();\n"
         "</script>\n"
         "</body>\n</html>\n"
@@ -749,26 +758,54 @@ def live_service(rules: list[dict], path: str) -> str | None:
     return None
 
 
-def check_tunnel(names: list[str]) -> tuple[int, list[str]]:
-    # Reads only. Returns the exit code and the lines to print.
+def check_tunnel(names: list[str]) -> tuple[int, list[str], dict[str, str]]:
+    # Reads only. Returns the exit code, the lines to print, and each seat's route word.
     rules = tunnel_rules()
     if rules is None:
-        return 2, [f"could not read a tunnel config with a {TUNNEL_HOST} rule"]
+        return 2, [f"could not read a tunnel config with a {TUNNEL_HOST} rule"], {}
     lines = []
+    routes = {}
     for seat in with_door(names):
         want = f"http://127.0.0.1:{DOOR_PORTS[seat]}"
         live = live_service(rules, f"/{seat}/")
+        routes[seat] = "ok"
         if live is None:
+            routes[seat] = "missing"
             lines.append(f"{seat}: /{seat}/ has no tunnel route, want {want}")
         elif live != want:
+            routes[seat] = "wrong"
             lines.append(f"{seat}: /{seat}/ goes to {live}, want {want}")
     if lines:
-        return 1, lines
-    return 0, ["tunnel routes match the doors"]
+        return 1, lines, routes
+    return 0, ["tunnel routes match the doors"], routes
+
+
+def save_doors(rows: list[dict], routes: dict[str, str]) -> None:
+    # hq's snapshot reads this file. A route nobody could read is "unknown".
+    doors = {
+        row["seat"]: {"port": row["port"], "route": routes.get(row["seat"], "unknown")}
+        for row in rows if not row.get("skip") and not row.get("root")
+    }
+    at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    path = state_dir() / "doors.json"
+    # The pid keeps an up and a check that overlap off each other's temporary file.
+    tmp = path.with_name(f"doors.json.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps({"schema_version": 1, "at": at, "doors": doors}, indent=2) + "\n")
+        tmp.replace(path)
+    except OSError:
+        # The record never changes what a command prints or how it exits.
+        with contextlib.suppress(OSError):
+            tmp.unlink()
 
 
 def cmd_check() -> None:
-    code, lines = check_tunnel(seat_names())
+    names = seat_names()
+    code, lines, routes = check_tunnel(names)
+    # The rows are up's own, so both commands record the same seats. Reading them
+    # only serves the record: a failure there must not show in this command.
+    with contextlib.suppress(Exception, SystemExit), contextlib.redirect_stderr(io.StringIO()):
+        save_doors(describe(names, names, ttyd_path(), None, write=False, root=False), routes)
     if code == 2:
         fail(lines[0], code)
     for line in lines:
@@ -839,9 +876,10 @@ def cmd_up(argv: list[str]) -> None:
     if not argv:
         # The doors are up; what the tunnel says about them never fails this command.
         try:
-            _code, lines = check_tunnel(names)
+            _code, lines, routes = check_tunnel(names)
         except Exception as err:
-            lines = [f"tunnel check failed: {err}"]
+            lines, routes = [f"tunnel check failed: {err}"], {}
+        save_doors(rows, routes)
         for line in lines:
             print(f"pane-door: {line}", file=sys.stderr)
 

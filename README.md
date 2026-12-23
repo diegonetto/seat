@@ -501,7 +501,12 @@ behaviour from the agent-skills library. One line each:
   `DOOR_PORTS` map; a new seat needs a line there before it gets a door.
   `pane-door check` compares the tmux tunnel's live routes with that map
   (exit 1 on a difference, 2 when no tunnel config can be read), and a
-  full `up` prints the same check without failing on it.
+  full `up` prints the same check without failing on it. Both record the
+  served seats in `~/.local/share/pane-door/doors.json`: each one's port
+  and its route (`ok`, `missing`, `wrong`, or `unknown` when no tunnel
+  config can be read). A door page and the grid answer a
+  `bll-door-ping` window message from `https://hq.bll.dev` with whether
+  they are live.
 - `kit/scripts/seat-mail-watchdog.py` — the board's read-only mail
   watchdog (see "The mail watchdog"): heartbeat, bindings, overdue
   mail, quarantine, one restart per stale-heartbeat incident, one

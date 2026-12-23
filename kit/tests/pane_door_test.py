@@ -3,6 +3,7 @@
 import importlib.machinery
 import importlib.util
 import contextlib
+from datetime import datetime, timedelta
 import io
 import json
 import os
@@ -234,7 +235,8 @@ class PaneDoorTest(unittest.TestCase):
         self.assertNotIn("<link", page)
         self.assertNotIn("WebSocket", page)
         self.assertNotIn("http://", page)
-        self.assertNotIn("https://", page)
+        # The one address is the origin whose ping the page answers.
+        self.assertEqual(re.findall(r"https://[^\"]*", page), ["https://hq.bll.dev"])
         self.assertIsNone(re.search(r"\byou(?:r)?\b", page))
         self.assertNotIn("\u2014", page)
         self.assertIn('src="/a.b/"', DOOR.build_grid(["a.b"]))
@@ -314,6 +316,47 @@ class PaneDoorTest(unittest.TestCase):
         path.write_text(page[start:page.find("</script>")])
         result = subprocess.run(["node", "--check", str(path)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr[-400:])
+
+    def ping(self, page, setup=""):
+        """Run the page's own ping listener in node; return what each message got back."""
+        start = page.index('window.addEventListener("message"')
+        listener = page[start:re.compile(r"^ *\}\);$", re.M).search(page, start).end()]
+        path = self.root / "ping.js"
+        path.write_text(textwrap.dedent("""\
+            const WebSocket = { OPEN: 1 };
+            let handler = null;
+            const window = { addEventListener: (_name, fn) => { handler = fn; } };
+            %s
+            %s
+            const HQ = "https://hq.bll.dev", PING = { type: "bll-door-ping" };
+            const got = [[HQ, PING], ["https://hq.bll.dev.evil.example", PING], ["http://hq.bll.dev", PING],
+              [HQ, { type: "other" }], [HQ, "bll-door-ping"], [HQ, null], [HQ, undefined]].map(([origin, data]) => {
+              const sent = [];
+              handler({ origin, data, source: { postMessage: (...args) => sent.push(args) } });
+              return sent;
+            });
+            handler({ origin: HQ, data: PING, source: null });
+            console.log(JSON.stringify(got));
+        """) % (setup, listener))
+        result = subprocess.run(["node", str(path)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr[-400:])
+        first, *others = json.loads(result.stdout)
+        self.assertEqual(others, [[]] * 6)
+        return first
+
+    def test_both_pages_answer_hqs_ping_and_nobody_elses(self):
+        seat = DOOR.build_page("glm-main", (10,), "ctrl-j", DOOR.require_vendor())
+        grid = DOOR.build_grid(["glm-main"])
+        for page in (seat, grid):
+            for text in ('"https://hq.bll.dev"', '"bll-door-ping"', '"bll-door"'):
+                self.assertIn(text, page)
+        for socket, live in (("null", False), ("{ readyState: 0 }", False),
+                             ("{ readyState: 1 }", True), ("{ readyState: 3 }", False)):
+            sent = self.ping(seat, f'const SEAT = "glm-main"; const socket = {socket};')
+            self.assertEqual(
+                sent, [[{"type": "bll-door", "seat": "glm-main", "live": live}, "https://hq.bll.dev"]], socket)
+        self.assertEqual(
+            self.ping(grid), [[{"type": "bll-door", "seat": "gallery", "live": True}, "https://hq.bll.dev"]])
 
     def test_ingress_prints_and_applies_nothing(self):
         self.seats("grok-main", "a.b", "glm-main")
@@ -429,6 +472,67 @@ class PaneDoorTest(unittest.TestCase):
         named = self.run_door("up", "glm-main")
         self.assertEqual((named.returncode, named.stderr), (0, ""))
         self.assertEqual(self.run_door("down").returncode, 0)
+
+    def doors(self):
+        """Read doors.json and remove it, so each command is seen to write its own."""
+        path = self.state / "doors.json"
+        doc = json.loads(path.read_text())
+        path.unlink()
+        self.assertEqual(list(self.state.glob("*.tmp")), [])
+        self.assertEqual(set(doc), {"schema_version", "at", "doors"})
+        self.assertEqual(doc["schema_version"], 1)
+        self.assertEqual(datetime.fromisoformat(doc["at"]).utcoffset(), timedelta(0))
+        return doc["doors"]
+
+    def test_up_and_check_record_the_served_doors(self):
+        # new-seat has no port, fable-main no wake-target, and gemini-main's pane is gone.
+        self.seats("opus-main", "codex-main", "grok-main", "new-seat", "fable-main", "gemini-main")
+        for seat in ("opus-main", "codex-main", "new-seat"):
+            self.target(seat, "claude")
+        self.target("gemini-main", "agy", pane="%9")
+        self.addCleanup(self.run_door, "down")
+        ports = {"opus-main": 7702, "codex-main": 7703, "grok-main": 7704}
+        unknown = {seat: {"port": port, "route": "unknown"} for seat, port in ports.items()}
+        for command, code in (("up", 0), ("check", 2)):
+            self.assertEqual(self.run_door(command).returncode, code)
+            self.assertEqual(self.doors(), unknown, command)
+        self.tunnel(self.routes(opus_main=7702, codex_main=7702))
+        for command, code in (("up", 0), ("check", 1)):
+            self.assertEqual(self.run_door(command).returncode, code)
+            self.assertEqual(self.doors(), {
+                "opus-main": {"port": 7702, "route": "ok"},
+                "codex-main": {"port": 7703, "route": "wrong"},
+                "grok-main": {"port": 7704, "route": "missing"},
+            }, command)
+        # An up for one seat reads no routes, so it leaves the record alone.
+        self.assertEqual(self.run_door("up", "opus-main").returncode, 0)
+        self.assertFalse((self.state / "doors.json").exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root writes to a read-only directory")
+    def test_a_failed_record_changes_neither_command(self):
+        def outcome(command):
+            result = self.run_door(command)
+            return result.returncode, result.stdout, result.stderr
+
+        self.addCleanup(self.run_door, "down")
+        self.tunnel(self.routes(glm_main=7701))
+        self.run_door("up")
+        before = {command: outcome(command) for command in ("up", "check")}
+        self.assertEqual([before["up"][0], before["check"][0]], [0, 1])
+        self.doors()
+        self.addCleanup(self.state.chmod, 0o700)
+        self.state.chmod(0o500)
+        for command, want in before.items():
+            self.assertEqual(outcome(command), want, command)
+        self.assertFalse((self.state / "doors.json").exists())
+
+    def test_check_hides_a_failure_to_read_the_seats(self):
+        self.tunnel(self.routes(glm_main=7701, grok_main=7704))
+        self.env["PANE_DOOR_TMUX"] = str(self.bin / "no-tmux")
+        result = self.run_door("check")
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, "tunnel routes match the doors\n", ""))
+        self.assertFalse((self.state / "doors.json").exists())
 
 
 if __name__ == "__main__":
