@@ -494,7 +494,11 @@ behaviour from the agent-skills library. One line each:
   wake path, `seat-role wake <seat>`, one seat at a time.
 - `kit/scripts/pane-door` — one localhost ttyd per seat pane plus the
   root grid on `127.0.0.1:7700`; its vendored xterm files are in
-  `kit/assets/pane-door/`.
+  `kit/assets/pane-door/`. Each seat's port is fixed in the script's
+  `DOOR_PORTS` map; a new seat needs a line there before it gets a door.
+  `pane-door check` compares the tmux tunnel's live routes with that map
+  (exit 1 on a difference, 2 when no tunnel config can be read), and a
+  full `up` prints the same check without failing on it.
 - `kit/scripts/seat-mail-watchdog.py` — the board's read-only mail
   watchdog (see "The mail watchdog"): heartbeat, bindings, overdue
   mail, quarantine, one restart per stale-heartbeat incident, one

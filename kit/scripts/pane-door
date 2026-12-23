@@ -35,9 +35,25 @@ XTERM_SHA256 = "1f991ac3b4b283ebf96e60ae23a00a52765dd3a2e46fa6fdda9f1aab032f7495
 XTERM_CSS_SHA256 = "ba8e6985669488981ccf40c0cefe3aba80722cb6c92de7ad628b0bd717faf2b6"
 FIT_SHA256 = "bdaefa370b1bfc42ee88d46fe6072400902a4d4b2d45cd93438dda9b23c97089"
 
-PORT_BASE = 7701
 ROOT_NAME = "root"
 ROOT_PORT = 7700
+# Each seat's door port. The tmux tunnel's routes, kept in Cloudflare, name these
+# ports, so a seat keeps its own whoever joins or leaves the seat list. A port is
+# never given to a second seat: a retired seat's line stays, and a new seat takes
+# the next unused number.
+DOOR_PORTS = {
+    "glm-main": 7701,  # retired
+    "opus-main": 7702,
+    "codex-main": 7703,
+    "grok-main": 7704,
+    "gemini-main": 7705,
+    "fable-main": 7706,
+    "grok-rob": 7707,
+}
+TUNNEL_HOST = "tmux.bll.dev"
+# cloudflared serves its live config on its metrics port, by default the first
+# free one of these. Each tunnel on the machine holds one.
+TUNNEL_CONFIGS = [f"http://127.0.0.1:{port}/config" for port in range(20241, 20246)]
 SEAT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 PANE_RE = re.compile(r"^%\d+$")
 SOCKET_RE = re.compile(r"^/[A-Za-z0-9._@+/-]+$")
@@ -156,6 +172,10 @@ def seat_names() -> list[str]:
     if not names:
         fail("seat map is empty")
     return names
+
+
+def with_door(names: list[str]) -> list[str]:
+    return [name for name in names if name in DOOR_PORTS]
 
 
 def newline_for(harness: str) -> tuple[tuple[int, ...], str]:
@@ -620,10 +640,13 @@ def describe(names: list[str], wanted: list[str], binary: Path, vendor: dict[str
     if write:
         pages.mkdir(parents=True, mode=0o700, exist_ok=True)
     if root:
-        rows.append(root_row(names, pages, write))
-    for index, seat in enumerate(names):
-        port = PORT_BASE + index
+        rows.append(root_row(with_door(names), pages, write))
+    for seat in names:
         if seat not in wanted:
+            continue
+        port = DOOR_PORTS.get(seat)
+        if port is None:
+            rows.append({"seat": seat, "port": None, "skip": "no door port in the map"})
             continue
         target, reason = read_target(seat)
         if reason:
@@ -682,14 +705,75 @@ def cmd_ingress(argv: list[str]) -> None:
     print("# not applied. This prints the map and does not change DNS.")
     print("# The grid page is the root.")
     print("ingress:")
-    for index, seat in enumerate(names):
-        print("  - hostname: tmux.bll.dev")
+    for seat in sorted(with_door(names), key=DOOR_PORTS.__getitem__):
+        print(f"  - hostname: {TUNNEL_HOST}")
         print(f"    path: '{ingress_path(seat)}'")
-        print(f"    service: http://127.0.0.1:{PORT_BASE + index}")
-    print("  - hostname: tmux.bll.dev")
+        print(f"    service: http://127.0.0.1:{DOOR_PORTS[seat]}")
+    print(f"  - hostname: {TUNNEL_HOST}")
     print("    path: '^/$'")
     print(f"    service: http://127.0.0.1:{ROOT_PORT}")
     print("  - service: http_status:404")
+
+
+def tunnel_rules() -> list[dict] | None:
+    # The live rules for the tmux host, from the first config that has any.
+    import http.client
+    import urllib.request
+
+    override = os.environ.get("PANE_DOOR_TUNNEL_CONFIGS")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for url in override.split() if override else TUNNEL_CONFIGS:
+        try:
+            with opener.open(url, timeout=2) as reply:
+                doc = json.loads(reply.read())
+        except (OSError, ValueError, http.client.HTTPException):
+            continue
+        config = doc.get("config") if isinstance(doc, dict) else None
+        ingress = config.get("ingress") if isinstance(config, dict) else None
+        if not isinstance(ingress, list):
+            continue
+        rules = [rule for rule in ingress if isinstance(rule, dict) and rule.get("hostname") == TUNNEL_HOST]
+        if rules:
+            return rules
+    return None
+
+
+def live_service(rules: list[dict], path: str) -> str | None:
+    # cloudflared takes the first rule that matches; a rule with no path matches all.
+    for rule in rules:
+        try:
+            if re.search(rule.get("path") or "", path):
+                return str(rule.get("service"))
+        except (re.error, TypeError):
+            continue
+    return None
+
+
+def check_tunnel(names: list[str]) -> tuple[int, list[str]]:
+    # Reads only. Returns the exit code and the lines to print.
+    rules = tunnel_rules()
+    if rules is None:
+        return 2, [f"could not read a tunnel config with a {TUNNEL_HOST} rule"]
+    lines = []
+    for seat in with_door(names):
+        want = f"http://127.0.0.1:{DOOR_PORTS[seat]}"
+        live = live_service(rules, f"/{seat}/")
+        if live is None:
+            lines.append(f"{seat}: /{seat}/ has no tunnel route, want {want}")
+        elif live != want:
+            lines.append(f"{seat}: /{seat}/ goes to {live}, want {want}")
+    if lines:
+        return 1, lines
+    return 0, ["tunnel routes match the doors"]
+
+
+def cmd_check() -> None:
+    code, lines = check_tunnel(seat_names())
+    if code == 2:
+        fail(lines[0], code)
+    for line in lines:
+        print(line)
+    raise SystemExit(code)
 
 
 def cmd_up(argv: list[str]) -> None:
@@ -748,10 +832,18 @@ def cmd_up(argv: list[str]) -> None:
         save_pids(pids)
         started += 1
     if not argv:
-        if ensure_grid(names):
+        if ensure_grid(with_door(names)):
             started += 1
     if started == 0:
         fail("no door is listening")
+    if not argv:
+        # The doors are up; what the tunnel says about them never fails this command.
+        try:
+            _code, lines = check_tunnel(names)
+        except Exception as err:
+            lines = [f"tunnel check failed: {err}"]
+        for line in lines:
+            print(f"pane-door: {line}", file=sys.stderr)
 
 
 def cmd_down() -> None:
@@ -784,7 +876,7 @@ def cmd_down() -> None:
 
 def main(argv: list[str]) -> None:
     if not argv or argv[0] in {"-h", "--help"}:
-        print("usage: pane-door up [seat...] | down | plan [seat...] | ingress | grid")
+        print("usage: pane-door up [seat...] | down | plan [seat...] | ingress | check | grid")
         raise SystemExit(0 if argv else 2)
     command, rest = argv[0], argv[1:]
     if command == "up":
@@ -797,6 +889,10 @@ def main(argv: list[str]) -> None:
         cmd_plan(rest)
     elif command == "ingress":
         cmd_ingress(rest)
+    elif command == "check":
+        if rest:
+            fail("check takes no seat names")
+        cmd_check()
     elif command == "grid":
         if rest:
             fail("grid takes no arguments")
