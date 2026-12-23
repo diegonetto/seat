@@ -6,6 +6,12 @@ Notable changes to this crate. Versions follow semantic versioning.
 
 ### Added
 
+- Mail that waits on a long turn tells its sender. When a message is
+  more than 20 minutes old and its seat's session is on one turn (the
+  item is `working`), `sb-watch` mails the sender once per message and
+  `dispatch.log` gets one `working-notice` line. The `undelivered` page
+  is unchanged. `dispatch.json` items gain an optional
+  `working_notice_at`, kept when the delivery key rotates.
 - `kit/scripts/unit-failed` and `kit/systemd/unit-failed@.service`: a
   failed user unit that a timer or path starts mails the seat in
   `<root>/alarm-seat` as `sb-watch`, with its result and last 15

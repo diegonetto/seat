@@ -345,9 +345,13 @@ fn rotate_in_flight(state: &mut DispatchState) -> bool {
     let old = std::mem::take(&mut state.items);
     for (key, item) in old {
         if item.phase != Phase::Done {
-            state
-                .items
-                .insert(next_delivery_key(&key), ItemState::default());
+            // The sender's one notice belongs to the message, not to the
+            // key: a fresh key must not send a second one.
+            let fresh = ItemState {
+                working_notice_at: item.working_notice_at,
+                ..Default::default()
+            };
+            state.items.insert(next_delivery_key(&key), fresh);
             moved = true;
         } else {
             state.items.insert(key, item);
