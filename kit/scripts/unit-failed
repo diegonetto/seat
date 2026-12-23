@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Mail the alarm seat when a user unit that a timer or path starts fails.
+
+`notify <unit>` is what `unit-failed@.service` runs: one `seat send` from
+`sb-watch` to the seat named in `<root>/alarm-seat`, at most once per unit
+per 6 hours, and none while the host stops. It always exits 0: a handler
+that failed would be one more failed unit.
+
+`install [--dry-run]` and `uninstall` place and remove the template and one
+`OnFailure=` drop-in per covered service. They never edit a unit file.
+Stdlib only.
+"""
+import argparse
+import datetime as dt
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+SENDER = "sb-watch"
+COOLDOWN = dt.timedelta(hours=6)
+LINES = 15
+WIDTH = 200
+TIMEOUT_S = 30
+CENTRAL = ZoneInfo("America/Chicago")
+TOKEN = re.compile(r"[A-Za-z0-9+/=_-]{32,}")
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+TEMPLATE = "unit-failed@.service"
+TEMPLATE_SOURCE = Path(__file__).resolve().parents[1] / "systemd" / TEMPLATE
+DROP_IN = "50-unit-failed.conf"
+DROP_IN_TEXT = "[Unit]\nOnFailure=unit-failed@%n.service\n"
+
+
+def log(line):
+    print(f"unit-failed: {line}", flush=True)
+
+
+def write_atomic(path, text):
+    """Replace `path` itself, never the target of a symlink there."""
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
+# notify
+
+def output(*argv):
+    """A command's stdout whatever its exit code; "" when it cannot run."""
+    try:
+        return subprocess.run(argv, stdout=subprocess.PIPE, encoding="utf-8",
+                              errors="replace", timeout=TIMEOUT_S).stdout
+    except (OSError, subprocess.TimeoutExpired) as error:
+        log(f"{argv[0]} did not answer: {error}")
+        return ""
+
+
+def alarm_seat():
+    """The first line of `<root>/alarm-seat`, as `src/alarm.rs` reads it."""
+    root = os.environ.get("SEAT_ROOT") or Path.home() / ".local/share/seat"
+    try:
+        lines = (Path(root) / "alarm-seat").read_text().splitlines()
+    except FileNotFoundError:
+        return ""
+    return lines[0].strip() if lines else ""
+
+
+def cooling(state, now):
+    """Whether the unit's last mail is under 6 hours old. A missing or
+    unreadable record, or one from the future, does not hold a mail back."""
+    try:
+        last = dt.datetime.fromisoformat(state.read_text().strip())
+        return dt.timedelta(0) <= now - last < COOLDOWN
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def clean(line):
+    """Redact before cutting, so a cut never leaves part of a token."""
+    return TOKEN.sub("<redacted>", CONTROL.sub("", line))[:WIDTH]
+
+
+def render(unit, now):
+    result = output("systemctl", "--user", "show", "-p", "Result", "--value", unit).strip()
+    journal = output("journalctl", "--user", "-u", unit, "-n", str(LINES), "-o", "cat")
+    local = now.astimezone(CENTRAL)
+    clock = f"{local.hour % 12 or 12}:{local:%M} {'AM' if local.hour < 12 else 'PM'}"
+    return "\n".join([
+        f"{unit} failed ({result or 'result unknown'}) at {clock}",
+        # One entry may span lines, so the 15 are counted again here.
+        *(f"    {clean(line)}" for line in journal.rstrip("\n").split("\n")[-LINES:]),
+        f"More: journalctl --user -u {unit}",
+    ])
+
+
+def notify(unit):
+    # The word, not the exit code: `degraded` exits nonzero too.
+    if output("systemctl", "--user", "is-system-running").strip() == "stopping":
+        return log(f"{unit} failed while the host stops; no mail")
+    now = dt.datetime.now(dt.timezone.utc)
+    state = Path.home() / ".local/state/unit-failed" / unit
+    if cooling(state, now):
+        return log(f"{unit} failed again within 6 hours of its last mail; no mail")
+    to = alarm_seat()
+    if not to:
+        return log(f"{unit} failed; no alarm-seat is named, so no mail")
+    sent = subprocess.run(["seat", "send", "--from", SENDER, to, render(unit, now)],
+                          timeout=TIMEOUT_S)
+    if sent.returncode:
+        return log(f"{unit} failed; seat send exited {sent.returncode}, not mailed")
+    log(f"{unit} failed; mailed {to}")
+    state.parent.mkdir(parents=True, exist_ok=True)
+    write_atomic(state, now.isoformat() + "\n")
+
+
+# install, uninstall
+
+def setting(path, key):
+    """The last `key=` value in a unit file, "" when it has none."""
+    value = ""
+    for line in path.read_text(errors="replace").splitlines():
+        name, equals, rest = line.partition("=")
+        if equals and name.strip() == key:
+            value = rest.strip()
+    return value
+
+
+def covered(unit_dir):
+    """The oneshot services in the dir that a timer or path file there names."""
+    named = set()
+    for pattern in ("*.timer", "*.path"):
+        for trigger in unit_dir.glob(pattern):
+            if trigger.is_file():
+                named.add(setting(trigger, "Unit") or f"{trigger.stem}.service")
+    return sorted(
+        name for name in named
+        if name.endswith(".service") and name != TEMPLATE
+        and (unit_dir / name).is_file()
+        and setting(unit_dir / name, "Type") == "oneshot")
+
+
+def reload():
+    subprocess.run(["systemctl", "--user", "daemon-reload"], check=True, timeout=TIMEOUT_S)
+
+
+def install(unit_dir, dry_run):
+    template = TEMPLATE_SOURCE.read_text()
+    services = covered(unit_dir)
+    if dry_run:
+        print(f"would copy {TEMPLATE_SOURCE} to {unit_dir / TEMPLATE}:\n")
+        print(template)
+        print(f"would cover {len(services)} services:")
+    else:
+        write_atomic(unit_dir / TEMPLATE, template)
+        for name in services:
+            drop_in = unit_dir / f"{name}.d" / DROP_IN
+            drop_in.parent.mkdir(exist_ok=True)
+            write_atomic(drop_in, DROP_IN_TEXT)
+        reload()
+        print(f"covered {len(services)} services:")
+    for name in services:
+        print(f"  {name}")
+
+
+def uninstall(unit_dir):
+    # By file, not by coverage: a service may have lost its timer since.
+    for drop_in in sorted(unit_dir.glob(f"*.service.d/{DROP_IN}")):
+        drop_in.unlink()
+        if not any(drop_in.parent.iterdir()):
+            drop_in.parent.rmdir()
+        print(f"removed {drop_in}")
+    (unit_dir / TEMPLATE).unlink(missing_ok=True)
+    reload()
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="unit-failed", description=__doc__.split("\n")[0])
+    verbs = parser.add_subparsers(dest="verb", required=True)
+    verbs.add_parser("notify", help="mail one unit's failure").add_argument("unit")
+    placing = {name: verbs.add_parser(name, help=text) for name, text in (
+        ("install", "place the template and the drop-ins"),
+        ("uninstall", "remove them"))}
+    for verb in placing.values():
+        verb.add_argument("--unit-dir", type=Path,
+                          default=Path.home() / ".config/systemd/user")
+    placing["install"].add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+
+    if args.verb == "notify":
+        try:
+            notify(args.unit)
+        except Exception as error:  # never a failed unit itself
+            log(f"{args.unit} failed; the handler could not finish: {error!r}")
+        return
+    if not args.unit_dir.is_dir():
+        sys.exit(f"unit-failed: no unit directory at {args.unit_dir}")
+    if args.verb == "install":
+        install(args.unit_dir, args.dry_run)
+    else:
+        uninstall(args.unit_dir)
+
+
+if __name__ == "__main__":
+    main()

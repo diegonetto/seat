@@ -1,0 +1,13 @@
+# Mail the alarm seat that a user unit failed. The instance is the failed
+# unit's full name (`OnFailure=unit-failed@%n.service` in its drop-in), so
+# %i, not %I, which would turn `-` into `/`. Nothing enables this unit, and
+# it has no OnFailure of its own.
+# Install (this template and a drop-in per timer- or path-started oneshot):
+#   ~/Projects/seat/kit/scripts/unit-failed install
+[Unit]
+Description=Mail the alarm seat that %i failed
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/bin:/bin
+ExecStart=%h/Projects/seat/kit/scripts/unit-failed notify %i

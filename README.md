@@ -503,10 +503,18 @@ behaviour from the agent-skills library. One line each:
   watchdog (see "The mail watchdog"): heartbeat, bindings, overdue
   mail, quarantine, one restart per stale-heartbeat incident, one
   status file.
+- `kit/scripts/unit-failed` — mails the seat in `<root>/alarm-seat`, as
+  `sb-watch`, when a user unit fails: at most one mail per unit per 6
+  hours, none while the host stops. `unit-failed install` covers every
+  oneshot service that a `.timer` or `.path` file in
+  `~/.config/systemd/user` names, the host's own units included, by
+  adding drop-ins only (`--dry-run` lists them); run it again after
+  adding a timer. `unit-failed uninstall` removes them.
 - `kit/systemd/` — the user units: `seat-gallery.service` (boot),
-  `pane-door.service` (the doors), and
+  `pane-door.service` (the doors),
   `seat-mail-watchdog.service`/`.timer` (the watchdog's oneshot and
-  its 2-minute timer).
+  its 2-minute timer), and `unit-failed@.service` (the `OnFailure=`
+  handler, placed by `unit-failed install`).
 - `kit/tests/` — the kit's unittest suites; run each `*_test.py` with
   `python3`.
 
