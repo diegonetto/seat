@@ -26,6 +26,12 @@ Notable changes to this crate. Versions follow semantic versioning.
 
 ### Changed
 
+- `pane-door` gives each seat a fixed port from one committed map
+  (`DOOR_PORTS`) instead of its position in `dkt seats --names`, so a
+  seat joining or leaving no longer moves the others off the ports the
+  tmux tunnel routes to. A listed seat with no port is skipped with
+  `no door port in the map`. New `pane-door check` compares the live
+  tunnel routes with the map; a full `up` prints it and never fails on it.
 - A message that cannot be read stays in `draining/`, is named on
   stderr, and is retried on the next read. The rest of the mail is
   delivered in the same pass. A non-UTF-8 sender token and a missing
