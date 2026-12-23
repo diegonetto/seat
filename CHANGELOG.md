@@ -6,6 +6,13 @@ Notable changes to this crate. Versions follow semantic versioning.
 
 ### Added
 
+- `kit/scripts/unit-failed` and `kit/systemd/unit-failed@.service`: a
+  failed user unit that a timer or path starts mails the seat in
+  `<root>/alarm-seat` as `sb-watch`, with its result and last 15
+  journal lines (long tokens redacted), at most once per unit per 6
+  hours and never while the host stops. `unit-failed install
+  [--dry-run]` places the template and one `OnFailure=` drop-in per
+  covered oneshot service; `uninstall` removes exactly those.
 - A claude seat may launch through the `hapi-chrome` wrapper (Flight's
   Claude-for-Chrome launcher: it exports `CLAUDE_CODE_ENABLE_CFC=1` and
   execs `hapi claude`; the script itself stays outside the repo). It is
