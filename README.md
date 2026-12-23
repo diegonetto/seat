@@ -342,7 +342,10 @@ an active session is delivered, not paged, however long the turn;
 every other old file still pages, a hub error pages with the error
 named, and the page names what the pass saw — `posted, session idle
 for 16 min` only for an explicit `false`, else `thinking unknown` or
-`session not active` for what the read said),
+`session not active` for what the read said; a `working` message more
+than 20 minutes old never pages, but its sender gets one direct message
+from `sb-watch` saying it waits on that turn, once per message, with a
+`working-notice` line in `dispatch.log`),
 `session-inactive` (the bound session is 404 or not
 active), `no-answer` (the hub does not answer for that seat's
 session), `hub-auth` (the hub refuses auth — board-wide), and

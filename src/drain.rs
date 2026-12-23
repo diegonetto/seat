@@ -656,6 +656,15 @@ fn check_direct(
     }))
 }
 
+/// The header of one staged message, when the file reads and passes
+/// `check_direct`; `None` otherwise. Nothing is moved.
+pub(crate) fn verified_header(root: &Path, seat_name: &str, path: &Path) -> Option<msg::Header> {
+    match check_direct(root, seat_name, path) {
+        Ok(Ok(item)) => Some(item.header),
+        _ => None,
+    }
+}
+
 fn file_name_of(path: &Path) -> String {
     path.file_name()
         .and_then(|n| n.to_str())

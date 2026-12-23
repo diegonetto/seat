@@ -24,6 +24,8 @@ const ALARM_SEAT_FILE: &str = "alarm-seat";
 const STATE_FILE: &str = "dispatch-alarms.json";
 /// A message this old still undelivered is the `undelivered` cause.
 pub(crate) const UNDELIVERED_AFTER_MIN: i64 = 15;
+/// A `working` message older than this tells its sender, once.
+pub(crate) const WORKING_NOTICE_AFTER_MIN: i64 = 20;
 
 pub(crate) const UNDELIVERED: &str = "undelivered";
 pub(crate) const SESSION_INACTIVE: &str = "session-inactive";
@@ -111,10 +113,9 @@ pub(crate) fn clear(root: &Path, seat: Option<&str>, cause: &str) -> Result<()> 
     Ok(())
 }
 
-/// The `UNDELIVERED_AFTER_MIN` cutoff, back from now.
-fn cutoff() -> chrono::NaiveDateTime {
-    chrono::Utc::now().naive_utc()
-        - chrono::TimeDelta::try_minutes(UNDELIVERED_AFTER_MIN).unwrap_or_default()
+/// The cutoff `minutes` back from now.
+fn cutoff(minutes: i64) -> chrono::NaiveDateTime {
+    chrono::Utc::now().naive_utc() - chrono::TimeDelta::try_minutes(minutes).unwrap_or_default()
 }
 
 /// The timestamp prefix before a mail file name's first `-`.
@@ -162,7 +163,7 @@ pub(crate) fn undelivered(
     delivered: &BTreeSet<String>,
     present: &BTreeSet<String>,
 ) -> Result<()> {
-    if old_files(present, delivered, cutoff()).is_empty() {
+    if old_files(present, delivered, cutoff(UNDELIVERED_AFTER_MIN)).is_empty() {
         return clear(root, Some(seat), UNDELIVERED);
     }
     fire(
@@ -184,6 +185,74 @@ fn item_state(seat: &str, state: &DispatchState, file: &str) -> Option<(String, 
         .map(|(key, item)| (key.clone(), item.phase))
 }
 
+/// One mail owed to the sender of a message that waits on a long turn.
+struct WorkingNotice {
+    to: String,
+    id: String,
+    age: i64,
+}
+
+/// The notices this pass owes, each recorded in `state` as sent: one
+/// per `working` item whose message is older than
+/// `WORKING_NOTICE_AFTER_MIN` and whose sender was not told yet. Mail
+/// from `sb-watch` gets none (an alarm about an alarm), nor does a file
+/// that does not read and verify. The caller stores `state` before it
+/// sends, so a failed send or a crash never repeats one.
+fn take_working_notices(
+    root: &Path,
+    seat: &str,
+    dir: &Path,
+    state: &mut DispatchState,
+    present: &BTreeSet<String>,
+) -> Vec<WorkingNotice> {
+    let mut notices = Vec::new();
+    for name in old_files(present, &BTreeSet::new(), cutoff(WORKING_NOTICE_AFTER_MIN)) {
+        let Some((key, Phase::Working)) = item_state(seat, state, name) else {
+            continue;
+        };
+        let Some(item) = state.items.get_mut(&key) else {
+            continue;
+        };
+        if item.working_notice_at.is_some() {
+            continue;
+        }
+        let path = dir.join("draining").join(name);
+        let Some(header) = crate::drain::verified_header(root, seat, &path) else {
+            continue;
+        };
+        if header.from == SEAT {
+            continue;
+        }
+        item.working_notice_at = Some(seat::now_ts());
+        notices.push(WorkingNotice {
+            to: header.from,
+            id: header.id,
+            age: age_minutes(name),
+        });
+    }
+    notices
+}
+
+/// Mail one notice from `sb-watch` to the message's sender: one
+/// `working-notice` log line, or `alarm-post-failed` when the send
+/// fails. Never retried.
+fn send_working_notice(root: &Path, seat: &str, notice: &WorkingNotice) {
+    let WorkingNotice { to, id, age } = notice;
+    let body = format!(
+        "seat {seat}: your message {id} has waited {age} min while {seat}'s session is on one \
+         turn; it lands when that turn ends"
+    );
+    match crate::verbs::send(root, Some(SEAT), to, &body, None) {
+        Ok(_) => log_line(root, "working-notice", seat, &format!("id={id} to={to}")),
+        Err(e) => log_line(
+            root,
+            "alarm-post-failed",
+            seat,
+            &format!("cause=working-notice id={id} to={to} error={e}"),
+        ),
+    }
+}
+
 /// The hapi pass's `undelivered`: the same file-age rule, with the
 /// exceptions the bound session decides, per old file. The session is
 /// read only when something is old or an item is stored `working`.
@@ -199,6 +268,9 @@ fn item_state(seat: &str, state: &DispatchState, file: &str) -> Option<(String, 
 /// silences a page. The page text names the read (`session idle for N
 /// min`, `thinking unknown`, `session not active`). When every old file
 /// is skipped the latch clears, so the page fires when the turn ends.
+///
+/// A `working` item never pages, but once its message is older than
+/// `WORKING_NOTICE_AFTER_MIN` its sender gets one mail saying so.
 pub(crate) fn undelivered_hapi(
     root: &Path,
     seat: &str,
@@ -208,7 +280,7 @@ pub(crate) fn undelivered_hapi(
     hub: &mut Hub,
     session: &str,
 ) -> Result<()> {
-    let old = old_files(present, &BTreeSet::new(), cutoff());
+    let old = old_files(present, &BTreeSet::new(), cutoff(UNDELIVERED_AFTER_MIN));
     // A stored `working` item is reconciled even when nothing is old
     // yet: a turn that ended must not leave the phase stale until the
     // item's own file crosses the threshold.
@@ -240,8 +312,12 @@ pub(crate) fn undelivered_hapi(
             _ => {}
         }
     }
-    if moved {
-        store_state(dir, state)?;
+    let notices = take_working_notices(root, seat, dir, state, present);
+    if moved || !notices.is_empty() {
+        store_state(dir, state)?; // before any send: at most one each
+    }
+    for notice in &notices {
+        send_working_notice(root, seat, notice);
     }
     // The turn may have ended since the POST: the invoked mark is read
     // here too, for the old posted items of an active session only.

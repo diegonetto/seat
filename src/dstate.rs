@@ -37,6 +37,11 @@ pub(crate) struct ItemState {
     /// When the read that recorded `working` ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) working_at: Option<String>,
+    /// When the sender was told its message waits on a long turn: once
+    /// per message, so it outlives the `working` phase, a changed
+    /// binding and a rotated delivery key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) working_notice_at: Option<String>,
 }
 
 /// A successful delivery, for status's `awake`.

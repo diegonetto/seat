@@ -945,6 +945,7 @@ fn undelivered_hapi_complete_page_outputs() {
                 phase: dstate::Phase::Posted,
                 accepted_at: Some("2026-01-01T00:00:00Z".into()),
                 working_at: None,
+                working_notice_at: None,
             },
         );
         dstate::store_state(&dir, &state).unwrap();
@@ -1132,20 +1133,40 @@ fn alarm_matrix_once_per_cause_and_recovery() {
 
 // ---- undelivered against a thinking session -------------------------
 
+/// The seat whose mail the fixtures below stage: a seat of its own, so
+/// a notice to the sender never lands in the seat under test.
+const PEER: &str = "peer";
+
 /// The fixture: one real message, renamed old (the file name
 /// is what the alarm ages), already staged in `draining/`, and
 /// recorded in `dispatch.json` as in flight `Posted` under its
 /// delivery key — exactly the record a pass that POSTed it leaves
 /// behind when the turn outlives the wait. Returns the delivery key.
 fn old_posted_item(root: &std::path::Path, seat_name: &str, session: &str) -> String {
-    send(root, seat_name, "a long turn");
+    let name = "20260101T000000.000000-deadbeef.msg";
+    posted_item(root, seat_name, PEER, session, name).0
+}
+
+/// `old_posted_item` with the sender and the file name given. Returns
+/// the delivery key and the message id.
+fn posted_item(
+    root: &Path,
+    seat_name: &str,
+    from: &str,
+    session: &str,
+    name: &str,
+) -> (String, String) {
+    if !seat::seat_dir(root, from).exists() {
+        verbs::cmd_register(root, from, "sb", None, None, Vec::new(), None, None).unwrap();
+    }
+    let id = verbs::send(root, Some(from), seat_name, "a long turn", None)
+        .unwrap()
+        .id;
     let dir = seat::seat_dir(root, seat_name);
-    let inbox = dir.join("inbox");
-    let fresh = msg::list_msg_dir(&inbox).unwrap()[0].clone();
-    let old = "20260101T000000.000000-deadbeef.msg";
+    let fresh = msg::list_msg_dir(&dir.join("inbox")).unwrap()[0].clone();
     std::fs::create_dir_all(dir.join("draining")).unwrap();
-    std::fs::rename(&fresh, dir.join("draining").join(old)).unwrap();
-    let key = dstate::direct_key(seat_name, old);
+    std::fs::rename(&fresh, dir.join("draining").join(name)).unwrap();
+    let key = dstate::direct_key(seat_name, name);
     let mut state = dstate::DispatchState {
         session: Some(session.into()),
         ..Default::default()
@@ -1156,10 +1177,225 @@ fn old_posted_item(root: &std::path::Path, seat_name: &str, session: &str) -> St
             phase: dstate::Phase::Posted,
             accepted_at: Some(seat::now_ts()),
             working_at: None,
+            working_notice_at: None,
         },
     );
     dstate::store_state(&dir, &state).unwrap();
-    key
+    (key, id)
+}
+
+/// A mail file name `minutes` and a half old.
+fn aged_name(minutes: i64) -> String {
+    let ts = chrono::Utc::now() - chrono::TimeDelta::seconds(minutes * 60 + 30);
+    format!("{}-deadbeef.msg", ts.format("%Y%m%dT%H%M%S%.6f"))
+}
+
+const HELD: &str = r#"{"session":{"active":true,"thinking":true,"thinkingAt":60000}}"#;
+
+fn set_session(hub: &FakeHub, session: &str, body: &str) {
+    let mut ctl = hub.ctl.lock().unwrap();
+    ctl.get_bodies.insert(session.into(), body.into());
+}
+
+/// The unread mail of one seat, as `(from, body)`.
+fn unread(root: &Path, seat_name: &str) -> Vec<(String, String)> {
+    msg::list_msg_dir(&seat::seat_dir(root, seat_name).join("inbox"))
+        .unwrap()
+        .iter()
+        .map(|p| msg::read_msg(p).unwrap())
+        .map(|(h, body)| (h.from, body))
+        .collect()
+}
+
+/// `opus` bound to `s1`, which is held on one turn, with one posted
+/// message from `from`, `minutes` old and still queued.
+fn held_board(from: &str, minutes: i64) -> (PathBuf, FakeHub, Hub, String, String) {
+    let (root, hub, client) = kit(&[("opus", "s1")], &[]);
+    watch_board(&root, "diego");
+    set_session(&hub, "s1", HELD);
+    let (key, id) = posted_item(&root, "opus", from, "s1", &aged_name(minutes));
+    mark(&hub, &key, "queued");
+    (root, hub, client, key, id)
+}
+
+fn pass_waits(root: &Path, client: &mut Hub) {
+    assert_eq!(
+        dispatch::pass_seat(root, "opus", client).unwrap(),
+        Pass::Waiting
+    );
+}
+
+/// One mail from `sb-watch` to the sender, one log line, no page; the
+/// next pass is silent.
+#[test]
+fn a_working_message_past_20_minutes_tells_its_sender_once() {
+    let _env = crate::testutil::throwaway_home();
+    let (root, _hub, mut client, key, id) = held_board(PEER, 21);
+    for _ in 0..2 {
+        pass_waits(&root, &mut client);
+        assert_eq!(
+            unread(&root, PEER),
+            [(
+                "sb-watch".to_string(),
+                format!(
+                    "seat opus: your message {id} has waited 21 min while opus's session is on \
+                     one turn; it lands when that turn ends"
+                )
+            )]
+        );
+    }
+    let state = dstate::load_state(&seat::seat_dir(&root, "opus"));
+    assert_eq!(state.items[&key].phase, dstate::Phase::Working);
+    assert!(state.items[&key].working_notice_at.is_some());
+    let log = log_text(&root);
+    let line = format!(" working-notice seat=opus id={id} to=peer\n");
+    assert_eq!(log.matches(&line).count(), 1, "{log}");
+    assert!(!log.contains("cause="), "a working item never pages: {log}");
+}
+
+/// The clock is the message's age: `working` at 19 minutes is silent,
+/// and the one mail goes once the same item is past 20, on a pass that
+/// moves no phase. Its age is advanced by renaming the file and its key.
+#[test]
+fn a_working_message_under_20_minutes_waits_for_its_notice() {
+    let _env = crate::testutil::throwaway_home();
+    let (root, hub, mut client, key, _) = held_board(PEER, 19);
+    pass_waits(&root, &mut client);
+    let dir = seat::seat_dir(&root, "opus");
+    let mut state = dstate::load_state(&dir);
+    assert_eq!(state.items[&key].phase, dstate::Phase::Working);
+    assert_eq!(unread(&root, PEER), []);
+
+    let older = aged_name(20);
+    let draining = dir.join("draining");
+    let was = key.rsplit_once(':').unwrap().1;
+    std::fs::rename(draining.join(was), draining.join(&older)).unwrap();
+    let item = state.items.remove(&key).unwrap();
+    let key = dstate::direct_key("opus", &older);
+    state.items.insert(key.clone(), item);
+    dstate::store_state(&dir, &state).unwrap();
+    mark(&hub, &key, "queued");
+    for _ in 0..2 {
+        pass_waits(&root, &mut client);
+        let mail = unread(&root, PEER);
+        assert_eq!(mail.len(), 1);
+        assert!(mail[0].1.contains("has waited 20 min"), "{mail:?}");
+    }
+}
+
+/// Once per message, whatever happens to its item: back to `posted` and
+/// `working` again, a rotated delivery key, a changed binding.
+#[test]
+fn a_told_sender_is_never_told_again() {
+    let _env = crate::testutil::throwaway_home();
+    let (root, hub, mut client, key, _) = held_board(PEER, 21);
+    let dir = seat::seat_dir(&root, "opus");
+    let phase = |key: &str| dstate::load_state(&dir).items[key].phase;
+    pass_waits(&root, &mut client);
+    assert_eq!(unread(&root, PEER).len(), 1);
+
+    let idle = r#"{"session":{"active":true,"thinking":false,"thinkingAt":0}}"#;
+    set_session(&hub, "s1", idle);
+    pass_waits(&root, &mut client);
+    assert_eq!(phase(&key), dstate::Phase::Posted);
+    set_session(&hub, "s1", HELD);
+    pass_waits(&root, &mut client);
+    assert_eq!(phase(&key), dstate::Phase::Working);
+    assert_eq!(unread(&root, PEER).len(), 1, "posted and working again");
+
+    // The session goes inactive: the item moves to a fresh key.
+    set_session(&hub, "s1", r#"{"session":{"active":false}}"#);
+    assert_eq!(
+        dispatch::pass_seat(&root, "opus", &mut client).unwrap(),
+        Pass::Blocked
+    );
+    let fresh = dstate::next_delivery_key(&key);
+    assert_eq!(phase(&fresh), dstate::Phase::Staged);
+    mark(&hub, &fresh, "queued");
+    set_session(&hub, "s1", HELD);
+    pass_waits(&root, &mut client); // posts it
+    pass_waits(&root, &mut client);
+    assert_eq!(phase(&fresh), dstate::Phase::Working);
+    assert_eq!(unread(&root, PEER).len(), 1, "a rotated key");
+
+    write_bindings(&root, &[("opus", "s2")]);
+    set_session(&hub, "s2", HELD);
+    pass_waits(&root, &mut client); // posts it to the new session
+    pass_waits(&root, &mut client);
+    assert_eq!(phase(&fresh), dstate::Phase::Working);
+    assert_eq!(unread(&root, PEER).len(), 1, "a changed binding");
+    assert_eq!(log_text(&root).matches(" working-notice ").count(), 1);
+}
+
+/// No notice about `sb-watch`'s own mail, nor about a file whose header
+/// does not read or verify.
+#[test]
+fn an_alarm_or_an_unverified_file_sends_no_notice() {
+    let _env = crate::testutil::throwaway_home();
+    let (root, _hub, mut client, key, _) = held_board(alarm::SEAT, 21);
+    pass_waits(&root, &mut client);
+    let state = dstate::load_state(&seat::seat_dir(&root, "opus"));
+    assert_eq!(state.items[&key].phase, dstate::Phase::Working);
+    assert_eq!(unread(&root, alarm::SEAT), []);
+    assert_eq!(log_text(&root), "");
+
+    for tamper in ["not a message", "forged"] {
+        let (root, _hub, mut client, key, _) = held_board(PEER, 21);
+        let name = key.rsplit_once(':').unwrap().1;
+        let path = seat::seat_dir(&root, "opus").join("draining").join(name);
+        let bytes = match tamper {
+            "forged" => std::fs::read_to_string(&path).unwrap() + " and more",
+            other => other.to_string(),
+        };
+        std::fs::write(&path, bytes).unwrap();
+        dispatch::pass_seat(&root, "opus", &mut client).unwrap();
+        assert_eq!(unread(&root, PEER), [], "{tamper}");
+        assert!(!log_text(&root).contains("working-notice"), "{tamper}");
+    }
+}
+
+/// A notice that cannot be sent (`sb-watch` is not on the board) is one
+/// log line, never a retry, and the pass goes on.
+#[test]
+fn a_failed_notice_is_logged_once_and_not_retried() {
+    let _env = crate::testutil::throwaway_home();
+    let (root, hub, mut client) = kit(&[("opus", "s1")], &[]);
+    set_session(&hub, "s1", HELD);
+    let (key, id) = posted_item(&root, "opus", PEER, "s1", &aged_name(21));
+    mark(&hub, &key, "queued");
+    pass_waits(&root, &mut client);
+    pass_waits(&root, &mut client);
+    assert_eq!(unread(&root, PEER), []);
+    let log = log_text(&root);
+    let line = format!(" alarm-post-failed seat=opus cause=working-notice id={id} to=peer error=");
+    assert_eq!(log.matches(&line).count(), 1, "{log}");
+    assert_eq!(log.lines().count(), 1, "{log}");
+}
+
+/// A `dispatch.json` item written before `working_notice_at` existed
+/// loads without one and stores back byte for byte.
+#[test]
+fn an_old_item_without_the_notice_field_round_trips() {
+    let root = board_with(&[("opus", "s1")]);
+    let dir = seat::seat_dir(&root, "opus");
+    let old = concat!(
+        "{\n",
+        "  \"session\": \"s1\",\n",
+        "  \"items\": {\n",
+        "    \"seat:opus:a.msg\": {\n",
+        "      \"phase\": \"working\",\n",
+        "      \"accepted_at\": \"t1\",\n",
+        "      \"working_at\": \"t2\"\n",
+        "    }\n",
+        "  }\n",
+        "}\n",
+    );
+    let path = dir.join("dispatch.json");
+    std::fs::write(&path, old).unwrap();
+    let state = dstate::load_state(&dir);
+    assert_eq!(state.items["seat:opus:a.msg"].working_notice_at, None);
+    dstate::store_state(&dir, &state).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
 }
 
 /// The hub marks a queued message invoked only when the turn ends, so
@@ -1544,6 +1780,7 @@ fn dispatch_json_full_bytes_are_pinned() {
             phase: dstate::Phase::Posted,
             accepted_at: Some("t1".into()),
             working_at: None,
+            working_notice_at: None,
         },
     );
     state.ring = Some(dstate::RingState {
@@ -4947,6 +5184,7 @@ fn stuck_inflight_key_is_kept_unposted_and_not_marked_done() {
             phase: dstate::Phase::Staged,
             accepted_at: None,
             working_at: None,
+            working_notice_at: None,
         },
     );
     dstate::store_state(&dir, &state).unwrap();
@@ -5049,6 +5287,7 @@ fn invoked_posted_or_working_stuck_file_is_renamed_to_archive_and_marked_done() 
                 phase,
                 accepted_at: Some(seat::now_ts()),
                 working_at: None,
+                working_notice_at: None,
             },
         );
         dstate::store_state(&dir, &state).unwrap();
