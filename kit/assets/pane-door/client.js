@@ -204,4 +204,17 @@ window.addEventListener("error", (ev) => {
   setStatus(ev.message || "page error");
 });
 
+// hq cannot read this page across origins, so it asks whether the door is live.
+// It reloads a page that says no or says nothing.
+window.addEventListener("message", (ev) => {
+  if (ev.origin !== "https://hq.bll.dev" || !ev.source) {
+    return;
+  }
+  if (!ev.data || ev.data.type !== "bll-door-ping") {
+    return;
+  }
+  const live = socket !== null && socket.readyState === WebSocket.OPEN;
+  ev.source.postMessage({ type: "bll-door", seat: SEAT, live: live }, ev.origin);
+});
+
 connect();

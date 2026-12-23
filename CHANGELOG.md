@@ -6,6 +6,12 @@ Notable changes to this crate. Versions follow semantic versioning.
 
 ### Added
 
+- A `pane-door` page answers a `bll-door-ping` window message from
+  `https://hq.bll.dev` with its seat and whether its socket is open; the
+  grid answers as `gallery`. A full `pane-door up` and `pane-door check`
+  record the served seats, their ports and their tunnel routes in
+  `doors.json` in the state directory. A failed write changes neither
+  command's output nor exit code.
 - `kit/scripts/unit-failed` and `kit/systemd/unit-failed@.service`: a
   failed user unit that a timer or path starts mails the seat in
   `<root>/alarm-seat` as `sb-watch`, with its result and last 15
