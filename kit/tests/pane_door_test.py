@@ -407,13 +407,15 @@ class PaneDoorTest(unittest.TestCase):
                 served[name] = url
             return served
 
-        everyone = ["glm-main", "opus-main", "codex-main", "grok-main", "gemini-main", "fable-main", "grok-rob"]
+        everyone = ["glm-main", "opus-main", "codex-main", "grok-main", "gemini-main", "fable-main", "grok-rob",
+                    "artist"]
         for seat in everyone:
             self.target(seat, "claude")
         self.seats(*everyone)
         before = ports()
-        self.assertEqual(before["opus-main"], "http://127.0.0.1:7702/opus-main/")
-        self.assertEqual(before["grok-rob"], "http://127.0.0.1:7707/grok-rob/")
+        for port, seat in enumerate(everyone, 7701):
+            self.assertEqual(before[seat], f"http://127.0.0.1:{port}/{seat}/")
+            self.assertEqual(before[DOOR.ingress_path(seat)], f"http://127.0.0.1:{port}")
         for gone in everyone:
             self.seats(*(seat for seat in everyone if seat != gone))
             want = {key: value for key, value in before.items()

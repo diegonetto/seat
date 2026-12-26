@@ -52,6 +52,7 @@ DOOR_PORTS = {
     "gemini-main": 7705,
     "fable-main": 7706,
     "grok-rob": 7707,
+    "artist": 7708,
 }
 TUNNEL_HOST = "tmux.bll.dev"
 # cloudflared serves its live config on its metrics port, by default the first

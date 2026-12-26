@@ -6,6 +6,13 @@ Notable changes to this crate. Versions follow semantic versioning.
 
 ### Added
 
+- A seat may live in its own folder. `seat-role wake` takes the seat's
+  folder from the `cwd` in its `harness.json` instead of assuming
+  `~/Projects`: it finds the phone session there, treats that folder's
+  name as HAPI's fallback session name, and a cutover keeps the `cwd`.
+  A `cwd` that is missing, not text or not absolute is refused as
+  invalid harness settings before anything is started or sent.
+  `pane-door` serves the new `artist` seat on port 7708.
 - Mail that waits on a long turn tells its sender. When a message is
   more than 20 minutes old and its seat's session is on one turn (the
   item is `working`), `sb-watch` mails the sender once per message and

@@ -228,7 +228,7 @@ elif name == 'seat':
     harness = json.loads((runtime / 'harness.json').read_text())
     if not state.get('plain_up'):
         assert harness['argv'][:2] == [str(root / 'home/.local/bin/hapi'), state['kind']]
-        assert harness['cwd'] == str(root / 'home/Projects')
+        assert harness['cwd'] == state['folder']
         assert 'session' not in harness
     saved = root / 'home/.local/share/seat/hapi-sessions.json'
     state['map_at_up'] = json.loads(saved.read_text()) if saved.exists() else None
@@ -307,12 +307,13 @@ class RoleWakeTest(unittest.TestCase):
 
     def session(self, sid=SESSION, pid=201, active=True, **metadata):
         return {'id': sid, 'active': active, 'metadata': {
-            'machineId': 'test-machine', 'path': str(self.home / 'Projects'),
+            'machineId': 'test-machine', 'path': self.folder,
             'flavor': 'claude' if self.kind == 'glm' else self.kind, 'hostPid': pid, **metadata,
         }}
 
-    def fixture(self, seat='opus-main', wrapped=True):
+    def fixture(self, seat='opus-main', wrapped=True, folder='Projects'):
         self.seat = seat
+        self.folder = str(self.home / folder)
         row = MAP['seats'][self.seat]
         self.kind = row['harness']
         self.runtime = self.home / 'Projects/.seat-runtimes' / self.seat
@@ -320,12 +321,12 @@ class RoleWakeTest(unittest.TestCase):
         self.harness = self.runtime / 'harness.json'
         argv = [str(self.home / '.local/bin/hapi'), self.kind, '--fixture-flag'] if wrapped else ['/stub/' + self.kind, '--fixture-flag']
         self.harness.write_text(json.dumps({'harness': self.kind, 'argv': argv,
-            'cwd': str(self.home / 'elsewhere'), 'expect_cmds': [self.kind, 'hapi'], 'session': 'old-native-session'}))
+            'cwd': self.folder, 'expect_cmds': [self.kind, 'hapi'], 'session': 'old-native-session'}))
         (self.runtime / 'wake-target.json').write_text(json.dumps({
             'seat': self.seat, 'harness': self.kind, 'pane': '%1', 'pane_pid': 200,
             'socket': str(self.root / 'tmux.sock'),
         }))
-        self.state = {'seat': self.seat, 'kind': self.kind, 'map': json.loads(json.dumps(MAP)),
+        self.state = {'seat': self.seat, 'kind': self.kind, 'folder': self.folder, 'map': json.loads(json.dumps(MAP)),
             'access': secrets.token_hex(20), 'jwt': secrets.token_hex(20),
             'quota': [{'tenant': 'test', 'account': row['account'], 'verdict': 'OK'}],
             'sessions': [self.session()] if wrapped else [], 'sessions_after': [self.session(pid=301)]}
@@ -434,6 +435,44 @@ class RoleWakeTest(unittest.TestCase):
         self.assertEqual(self.invoke(), {'status': 'awake', 'url': EXPECTED_URL})
         self.assertEqual(len([c for c in self.calls() if c[0] == 'curl' and 'PATCH' in c]), 1)
 
+    def test_seat_in_its_own_folder_is_linked(self):
+        self.fixture(folder='Projects/artist')
+        self.assertEqual(self.no_mutation('awake'), {'status': 'awake', 'url': EXPECTED_URL})
+        self.assertEqual(self.saved_map()['seats'][self.seat]['url'], EXPECTED_URL)
+
+    def test_seat_in_its_own_folder_is_not_linked_to_a_projects_session(self):
+        self.fixture(folder='Projects/artist')
+        self.state['sessions'] = [self.session(path=str(self.home / 'Projects'))]
+        self.save()
+        with patch.dict(os.environ, {'SEAT_ROLE_TEST_SESSION_WAIT': '3'}):
+            self.no_mutation('failed')
+        self.assertFalse((self.home / '.local/share/seat/hapi-sessions.json').exists())
+
+    def test_only_the_seats_own_folder_name_is_replaced(self):
+        # In Projects/artist HAPI falls back to "artist"; "Projects" there is a name someone gave.
+        for name, renames in (('artist', {SESSION: 'Claude · opus-main'}), ('Projects', {})):
+            with self.subTest(name=name):
+                self.fixture(folder='Projects/artist')
+                self.state['sessions'] = [self.session(name=name)]
+                self.save()
+                self.assertEqual(self.invoke(), {'status': 'awake', 'url': EXPECTED_URL})
+                stub = json.loads((self.root / 'stub.json').read_text())
+                self.assertEqual(stub.get('renames', {}), renames)
+
+    def test_invalid_cwd_is_refused_before_anything_starts(self):
+        for wrapped, down in ((True, False), (False, False), (True, True), (False, True)):
+            for cwd in (None, '', 'Projects/artist', 7, ['/abs']):
+                with self.subTest(wrapped=wrapped, down=down, cwd=cwd):
+                    self.down_fixture(wrapped=wrapped) if down else self.fixture(wrapped=wrapped)
+                    value = json.loads(self.harness.read_text())
+                    del value['cwd']
+                    if cwd is not None:
+                        value['cwd'] = cwd
+                    self.harness.write_text(json.dumps(value))
+                    self.assertEqual(self.no_mutation('failed')['reason'],
+                                     "the seat's harness settings (harness.json) are invalid")
+        self.assertEqual({tuple(c) for c in self.calls()}, {('dkt', 'seats', '--json')})
+
     def test_patch_failure_is_non_fatal(self):
         self.state['patch_error'] = True
         self.save()
@@ -518,6 +557,16 @@ class RoleWakeTest(unittest.TestCase):
         self.assertEqual(next(self.runtime.glob('harness.json.pre-hapi.*')).read_bytes(), original)
         self.assertEqual([c for c in self.calls() if c[0] == 'seat'], [['seat', 'up', 'grok-main']])
         self.assertGreaterEqual(self.clock.now, 10)
+
+    def test_cutover_keeps_the_seats_own_folder(self):
+        for down in (False, True):
+            with self.subTest(down=down):
+                make = self.down_fixture if down else self.fixture
+                make('grok-main', wrapped=False, folder='Projects/artist')
+                self.assertEqual(self.invoke(), {'status': 'awake', 'url': EXPECTED_URL})
+                changed = json.loads(self.harness.read_text())
+                self.assertEqual(changed['argv'], [str(self.home / '.local/bin/hapi'), 'grok', '--fixture-flag'])
+                self.assertEqual(changed['cwd'], str(self.home / 'Projects/artist'))
 
     def test_codex_keeps_real_binary_and_uses_quit(self):
         self.fixture('codex-main', wrapped=False)
@@ -1004,12 +1053,11 @@ class RoleWakeTest(unittest.TestCase):
             self.no_mutation('busy')
         self.assertEqual(self.calls(), [['dkt', 'seats', '--json']])
 
-    def down_fixture(self, seat='opus-main', wrapped=True, down='server'):
-        self.fixture(seat, wrapped)
+    def down_fixture(self, seat='opus-main', wrapped=True, down='server', folder='Projects'):
+        self.fixture(seat, wrapped, folder)
         if wrapped:
-            # A wrapped seat already has the HAPI cwd and no stored session.
+            # A wrapped seat has no stored session.
             harness = json.loads(self.harness.read_text())
-            harness['cwd'] = str(self.home / 'Projects')
             harness.pop('session')
             self.harness.write_text(json.dumps(harness))
         self.state['down'] = down
@@ -1063,6 +1111,12 @@ class RoleWakeTest(unittest.TestCase):
         self.assertTrue(any(c[0] == 'tmux' and c[3] == 'display-message' and target['pane'] in c
                             for c in self.calls()))
         self.assertFalse((self.tmux_tmp / ('tmux-' + str(os.getuid()))).exists())
+
+    def test_down_seat_in_its_own_folder_is_started_and_linked(self):
+        self.down_fixture(folder='Projects/artist')
+        original = self.harness.read_bytes()
+        self.assert_started_down(self.invoke())
+        self.assertEqual(self.harness.read_bytes(), original)
 
     def kill_child(self):
         child = self.root / 'child.pid'

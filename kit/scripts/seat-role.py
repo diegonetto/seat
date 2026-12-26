@@ -235,6 +235,11 @@ class Wake:
         self.token = None
         self.session_name = None
 
+    @property
+    def folder(self):
+        """The folder the seat's CLI runs in: its harness `cwd`, which `run` has checked."""
+        return Path(self.harness["cwd"])
+
     def memory_guard(self):
         try:
             free = windows_free_mb()
@@ -367,7 +372,7 @@ class Wake:
         meta = session.get("metadata") or {}
         return (session.get("active") is True and meta.get("machineId") == self.machine
                 and meta.get("flavor") == ("claude" if self.kind == "glm" else self.kind)
-                and meta.get("path") == str(self.projects)
+                and meta.get("path") == str(self.folder)
                 and re.fullmatch(UUID, str(session.get("id", ""))))
 
     def find_session(self, target, deadline):
@@ -416,7 +421,7 @@ class Wake:
         # Name only a session that has no real name yet: blank, or the folder name HAPI falls back to. A name Diego set
         # by hand is never overwritten.
         current = (self.session_name or "").strip()
-        if current == name or (current and current != self.projects.name):
+        if current == name or (current and current != self.folder.name):
             return
         try:
             self.hub("/sessions/" + URL.fullmatch(url).group(1), deadline, patch={"name": name})
@@ -536,7 +541,6 @@ class Wake:
             fail("the seat's stored command resumes an old session; a fresh wake is required")
         changed = dict(self.harness)
         changed["argv"] = [self.hapi, self.kind, *argv[1:]]
-        changed["cwd"] = str(self.projects)
         changed["expect_cmds"] = sorted(set(changed["expect_cmds"]) | {"hapi"})
         changed.pop("session", None)
         if self.kind == "codex":
@@ -558,10 +562,11 @@ class Wake:
             # Leave polling/HTTP overhead room in the already-awake 30s target.
             preflight_deadline = time.monotonic() + 45
             self.harness = read_json(self.harness_path)
-            argv = self.harness.get("argv")
+            argv, cwd = self.harness.get("argv"), self.harness.get("cwd")
             if (self.harness.get("harness") != self.kind or not isinstance(argv, list) or not argv
                     or not all(isinstance(arg, str) and arg for arg in argv)
-                    or not isinstance(self.harness.get("expect_cmds"), list)):
+                    or not isinstance(self.harness.get("expect_cmds"), list)
+                    or not isinstance(cwd, str) or not cwd.startswith("/")):
                 fail("the seat's harness settings (harness.json) are invalid")
             try:
                 target = self.load_target()
