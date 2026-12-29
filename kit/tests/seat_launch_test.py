@@ -430,6 +430,11 @@ class HoldTest(PaneCase):
         self.held()
         self.assertEqual(len(json.loads(self.starts.read_text())), 6)
 
+    def test_a_start_far_ahead_of_the_clock_holds_nobody(self):
+        self.seed(-300, -300, -900, -1500, -1500)
+        self.runs_through()
+        self.assertEqual(len(json.loads(self.starts.read_text())), 1)
+
     def test_a_held_pane_launches_when_the_wait_ends(self):
         self.seed(5, 4, 3, 2, 1)
         self.assertGreaterEqual(self.runs_through("SEAT_HOLD_WAIT=3"), 3)

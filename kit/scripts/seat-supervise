@@ -45,6 +45,7 @@ import time
 
 
 RETRIES = 3
+CLOCK_SLIP = 60
 MAIL_COOLDOWN = 6 * 3600
 
 
@@ -90,11 +91,11 @@ def write_json(path, value):
 
 
 def recent(path, now, window):
-    """The times in a JSON list that lie within one window of now.
+    """The times in a JSON list that lie within the window before now.
 
-    A file that cannot be read has none. A time a little ahead of now counts:
-    the clock was set back since, and that start happened. One further ahead
-    than the window does not.
+    A file that cannot be read has none. A time at most CLOCK_SLIP ahead of now
+    counts: a clock that is corrected steps back a little, and that time was
+    real. One further ahead comes from a clock that was wrong, and does not.
     """
     try:
         times = json.loads(path.read_text())
@@ -102,7 +103,7 @@ def recent(path, now, window):
         return []
     if not isinstance(times, list):
         return []
-    return [t for t in times if type(t) in (int, float) and abs(now - t) < window]
+    return [t for t in times if type(t) in (int, float) and -CLOCK_SLIP <= now - t < window]
 
 
 def alarm_seat():
