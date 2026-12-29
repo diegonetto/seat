@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 # Stored pane command for one gallery seat: seat-sit <seat>.
 # Records the pane target (pane.pid, wake-target.json) for the wake and
-# pane-door lookups, then replaces itself with seat-supervise, which waits for
-# the HAPI hub (a HAPI-wrapped harness), runs the harness as the pane's
+# pane-door lookups, puts the seat map's model into the launch, then replaces
+# itself with seat-supervise, which holds a seat that is started over and over,
+# waits for the HAPI hub (a HAPI-wrapped harness), runs the harness as the pane's
 # foreground process group, and leaves a trace (harness-exit.log) when a
 # harness dies at launch; seat down still stops the harness with the pane.
+#
+# The model: when harness.json's argv states one and `dkt seats --json` names
+# another for the seat, the map's is launched and written back to harness.json.
+# When the map cannot be read, or names none, harness.json is used as it is.
+# SEAT_MAP_TIMEOUT (seconds, default 15) bounds the map read.
 set -u
 
 SEAT="${1:-}"
@@ -30,9 +36,9 @@ fi
 
 printf '%s\n' "$$" >"$RUNTIME/pane.pid"
 
-mapfile -d '' -t LAUNCH < <(python3 - "$SEAT" "$RUNTIME" "$HARNESS" "$$" "${TMUX_PANE}" "${TMUX%%,*}" <<'PY'
-import datetime, json, pathlib, re, sys
-seat, runtime, harness_path, pane_pid, pane, socket = sys.argv[1:]
+mapfile -d '' -t LAUNCH < <(python3 - "$SEAT" "$RUNTIME" "$HARNESS" "$$" "${TMUX_PANE}" "${TMUX%%,*}" "$KIT/seat-role.py" <<'PY'
+import datetime, importlib.util, json, os, pathlib, re, sys
+seat, runtime, harness_path, pane_pid, pane, socket, role_path = sys.argv[1:]
 harness = json.loads(pathlib.Path(harness_path).read_text())
 argv = harness.get("argv") or []
 cwd = harness.get("cwd") or ""
@@ -79,6 +85,61 @@ if not isinstance(env, dict) or any(
         or not isinstance(v, str) or "\0" in v for k, v in env.items()):
     sys.stderr.write("seat-sit: harness.json env must map NAME to text\n")
     sys.exit(1)
+
+
+def say(line):
+    # stdout is the launch itself, so the pane's lines go to stderr.
+    sys.stderr.write("seat-sit: " + " ".join(line.split()) + "\n")
+
+
+def map_model(role):
+    """(the map's model for the seat, "") or (None, why there is none)."""
+    try:
+        limit = float(os.environ.get("SEAT_MAP_TIMEOUT", "15"))
+    except ValueError:
+        limit = 15
+    try:
+        seats = role.seat_map(limit)
+    except role.Result as result:
+        return None, result.value["reason"]
+    if seat not in seats:
+        return None, "the seat map does not know " + seat
+    model = seats[seat].get("model") if isinstance(seats[seat], dict) else None
+    if not isinstance(model, str) or not model:
+        return None, "the seat map names no model for " + seat
+    return model, ""
+
+
+def with_map_model(argv):
+    """The argv to launch: the map's model in place of the one argv states."""
+    # seat-role.py holds the one rule for what counts as stating a model.
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location("seat_role", role_path)
+    role = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(role)
+    stated = role.stated_model([str(arg) for arg in argv])
+    if stated is None:
+        return argv
+    index, prefix, found = stated
+    model, why = map_model(role)
+    if model is None:
+        say(f"{why}; launching with harness.json's model {found}")
+        return argv
+    if model == found:
+        return argv
+    argv = [*argv[:index], prefix + model, *argv[index + 1:]]
+    try:
+        role.atomic_write(pathlib.Path(harness_path), {**harness, "argv": argv})
+        say(f"the seat map's model {model} replaces {found} in harness.json")
+    except OSError as error:
+        say(f"launching with the seat map's model {model}, not {found}; harness.json was not updated: {error}")
+    return argv
+
+
+try:
+    argv = with_map_model(argv)
+except Exception as error:  # the map never stops a launch
+    say(f"the seat map's model could not be checked ({error!r}); launching with harness.json as it is")
 out = sys.stdout.buffer
 out.write(str(len(env)).encode() + b"\0")
 for key, value in sorted(env.items()):

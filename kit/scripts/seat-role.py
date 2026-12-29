@@ -163,7 +163,7 @@ def command(argv, *, data=None, timeout=5, cwd=None, deadline=None):
 
 def atomic_write(path, value):
     """Replace path in one step: bytes as given, anything else as one JSON document and a newline."""
-    # Callers hold the role-wake lock; unique temporary names also avoid clobbers.
+    # seat-sit writes harness.json without the role-wake lock; unique temporary names avoid clobbers.
     if not isinstance(value, bytes):
         value = (json.dumps(value) + "\n").encode()
     fd, name = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
@@ -175,13 +175,13 @@ def atomic_write(path, value):
         Path(name).unlink(missing_ok=True)
 
 
-def seat_map():
+def seat_map(timeout=15):
     """The docket seat map: `dkt seats --json` (docket reads $DOCKET_HOME).
 
     Docket's own stderr refuses an absent or malformed map.
     """
     try:
-        done = subprocess.run(["dkt", "seats", "--json"], text=True, capture_output=True, timeout=15)
+        done = subprocess.run(["dkt", "seats", "--json"], text=True, capture_output=True, timeout=timeout)
     except FileNotFoundError:
         fail("docket is not on PATH")
     except (OSError, subprocess.TimeoutExpired):
@@ -640,14 +640,20 @@ class Wake:
             self.await_session(target, "the seat restarted, but no phone session appeared within 60 seconds", backup)
 
 
-def launch_model(argv, wrapper_default=None):
-    """The model an argv launches with: its --model/-m value, else the wrapper's default, else None."""
+def stated_model(argv):
+    """Where an argv states its model: (index of the word, text before the model in it, model), or None."""
     for i, arg in enumerate(argv):
         if arg in ("--model", "-m") and i + 1 < len(argv):
-            return argv[i + 1]
+            return i + 1, "", argv[i + 1]
         if arg.startswith("--model="):
-            return arg.split("=", 1)[1]
-    return wrapper_default
+            return i, "--model=", arg.split("=", 1)[1]
+    return None
+
+
+def launch_model(argv, wrapper_default=None):
+    """The model an argv launches with: its --model/-m value, else the wrapper's default, else None."""
+    stated = stated_model(argv)
+    return stated[2] if stated else wrapper_default
 
 
 def wrapper_model(argv0):
