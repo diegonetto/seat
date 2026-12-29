@@ -90,10 +90,11 @@ def write_json(path, value):
 
 
 def recent(path, now, window):
-    """The times in a JSON list that lie within the window before now.
+    """The times in a JSON list that lie within one window of now.
 
-    A file that cannot be read has none, and a time ahead of now (the clock
-    went backwards) is not one of them.
+    A file that cannot be read has none. A time a little ahead of now counts:
+    the clock was set back since, and that start happened. One further ahead
+    than the window does not.
     """
     try:
         times = json.loads(path.read_text())
@@ -101,7 +102,7 @@ def recent(path, now, window):
         return []
     if not isinstance(times, list):
         return []
-    return [t for t in times if type(t) in (int, float) and now - window < t <= now]
+    return [t for t in times if type(t) in (int, float) and abs(now - t) < window]
 
 
 def alarm_seat():

@@ -384,7 +384,11 @@ class HoldTest(PaneCase):
 
     def held(self, extra_env="SEAT_HOLD_WAIT=300"):
         pane, _ = self.sit(extra_env)
-        self.assertTrue(self.wait_for(lambda: "Press Enter" in self.pane_text(pane)), "no hold")
+        held = self.wait_for(lambda: "Press Enter" in self.pane_text(pane) or not self.pane_alive(pane))
+        shown = self.pane_text(pane)
+        self.assertIn("Press Enter", shown, f"no hold (waited: {held}, alive: {self.pane_alive(pane)}, "
+                      f"runs: {self.count()}, starts: {self.starts.read_text() if self.starts.exists() else None}, "
+                      f"now: {time.time()})")
         return pane
 
     def test_ten_starts_run_five_times_and_send_one_mail(self):
@@ -420,6 +424,11 @@ class HoldTest(PaneCase):
                 self.starts.write_bytes(body)
                 self.runs_through()
                 self.assertEqual(len(json.loads(self.starts.read_text())), 1)
+
+    def test_a_clock_set_back_a_little_forgets_no_start(self):
+        self.seed(3, 2, 1, -20, -40)
+        self.held()
+        self.assertEqual(len(json.loads(self.starts.read_text())), 6)
 
     def test_a_held_pane_launches_when_the_wait_ends(self):
         self.seed(5, 4, 3, 2, 1)
