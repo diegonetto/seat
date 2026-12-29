@@ -6,7 +6,16 @@ this supervisor while the harness runs as the pane's foreground process group:
 tmux still reports the harness as the pane's current command (the wake path's
 pane check depends on that), and killing the pane stops the harness with it.
 
-A HAPI-wrapped harness (argv beginning `hapi`, `hapi-glm` or `hapi-chrome`) first
+Every call is one start, and its time is kept in starts.json in the seat's
+runtime directory for 30 minutes. When five or more earlier starts are there, the
+pane says so and waits 10 minutes before the launch; Enter in the pane launches at
+once. A held call counts too, so a host that restarts every few minutes stops
+making sessions, and one that stays up starts its seats by itself. When a hold
+begins, the seat in `<root>/alarm-seat` gets one mail from `sb-watch`, at most one
+per seat in 6 hours (hold-mail.json keeps the time of the last). The relaunches
+below, inside one call, are not counted.
+
+A HAPI-wrapped harness (argv beginning `hapi`, `hapi-glm` or `hapi-chrome`) then
 runs the same readiness wait the seat-gallery unit uses (seat-hub-wait). A harness
 that exits at launch — inside the launch window — leaves harness-exit.log in the
 seat's runtime directory on every exit: the argv words (never environment
@@ -18,10 +27,15 @@ exit code becomes the pane's.
 SEAT_HUB_WAIT_TIMEOUT, SEAT_HUB_HOST and SEAT_HUB_PORT reach the wait script;
 SEAT_LAUNCH_WINDOW (seconds, default 30) bounds "at launch";
 SEAT_RETRY_GAP (seconds, default 5) spaces the retries.
+SEAT_HOLD_WINDOW (seconds, default 1800), SEAT_HOLD_STARTS (default 5),
+SEAT_HOLD_WAIT (seconds, default 600) and SEAT_HOLD_MAIL_TIMEOUT (seconds,
+default 30) set the hold.
 """
 import datetime
+import json
 import os
 from pathlib import Path
+import select
 import shlex
 import signal
 import socket
@@ -31,6 +45,7 @@ import time
 
 
 RETRIES = 3
+MAIL_COOLDOWN = 6 * 3600
 
 
 def env_number(name, default):
@@ -61,6 +76,115 @@ def hub_wait(script):
 def is_wrapped(argv):
     """True for a HAPI-wrapped harness: `hapi <cli> ...`, glm's `hapi-glm`, or claude's `hapi-chrome`."""
     return bool(argv) and Path(argv[0]).name in ("hapi", "hapi-glm", "hapi-chrome")
+
+
+def say(line):
+    sys.stderr.write("seat-supervise: " + line + "\n")
+    sys.stderr.flush()
+
+
+def write_json(path, value):
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(value) + "\n")
+    os.replace(tmp, path)
+
+
+def recent(path, now, window):
+    """The times in a JSON list that lie within the window before now.
+
+    A file that cannot be read has none, and a time ahead of now (the clock
+    went backwards) is not one of them.
+    """
+    try:
+        times = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return []
+    if not isinstance(times, list):
+        return []
+    return [t for t in times if type(t) in (int, float) and now - window < t <= now]
+
+
+def alarm_seat():
+    """The first line of `<root>/alarm-seat`, as unit-failed reads it."""
+    root = os.environ.get("SEAT_ROOT") or Path.home() / ".local/share/seat"
+    try:
+        lines = (Path(root) / "alarm-seat").read_text().splitlines()
+    except (OSError, ValueError):
+        return ""
+    return lines[0].strip() if lines else ""
+
+
+def mail_hold(runtime, text):
+    """One mail to the alarm seat, at most one per seat in 6 hours."""
+    record = runtime / "hold-mail.json"
+    now = time.time()
+    to = alarm_seat()
+    if not to or recent(record, now, MAIL_COOLDOWN):
+        return
+    # Recorded first: a pane killed in the middle of the send, or a send that
+    # timed out, may have mailed. Only a send known to have failed is tried again.
+    write_json(record, [now])
+    env = {k: v for k, v in os.environ.items() if k != "HAPI_SESSION_ID"}
+    try:
+        code = subprocess.run(["seat", "send", "--from", "sb-watch", to, text], env=env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL,
+                              timeout=env_number("SEAT_HOLD_MAIL_TIMEOUT", 30)).returncode
+    except subprocess.TimeoutExpired:
+        return say("the mail about this hold did not finish in time")
+    except OSError:
+        code = 127
+    if code:
+        record.unlink(missing_ok=True)
+        say(f"the mail about this hold failed (exit {code})")
+
+
+def wait_or_enter(deadline):
+    """Wait for the monotonic deadline; True when Enter was pressed first."""
+    watching = True
+    while (left := deadline - time.monotonic()) > 0:
+        if not watching:
+            time.sleep(left)
+            continue
+        try:
+            if select.select([0], [], [], left)[0]:
+                if b"\n" in os.read(0, 4096):
+                    return True
+                watching = os.isatty(0)  # end of input: nobody can press Enter
+        except (OSError, ValueError):
+            watching = False
+    return False
+
+
+def minutes(seconds):
+    return f"{seconds / 60:g} minutes"
+
+
+def hold(seat, runtime):
+    """Count this start; when too many came before it, wait before the launch."""
+    window = env_number("SEAT_HOLD_WINDOW", 1800)
+    path = runtime / "starts.json"
+    now = time.time()
+    starts = [*recent(path, now, window), now]
+    try:
+        write_json(path, starts)
+    except OSError as error:
+        say(f"this start could not be counted: {error}")
+    if len(starts) <= env_number("SEAT_HOLD_STARTS", 5):
+        return
+    wait = env_number("SEAT_HOLD_WAIT", 600)
+    deadline = time.monotonic() + wait
+    at = datetime.datetime.fromtimestamp(now + wait).astimezone()
+    clock = f"{at.hour % 12 or 12}:{at:%M} {'AM' if at.hour < 12 else 'PM'} {at:%Z}"
+    count = f"{len(starts)} times in {minutes(window)}"
+    say(f"{seat} was started {count}, so this start waits {minutes(wait)}, "
+        f"until {clock}. Press Enter to start it now.")
+    try:
+        mail_hold(runtime, f"Seat {seat} was started {count}. It is held and will start at "
+                           f"{clock}. Enter in its pane starts it now.")
+    except Exception as error:  # a mail never stops a launch
+        say(f"the mail about this hold failed: {error!r}")
+    say("starting now" if wait_or_enter(deadline) else "the wait is over; starting")
 
 
 def spawn(argv):
@@ -169,6 +293,7 @@ def main(argv):
     except ValueError:
         port = 3006
     wrapped = is_wrapped(harness)
+    hold(seat, Path(runtime))
     if wrapped:
         hub_wait(wait_script)
     retries = RETRIES

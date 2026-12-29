@@ -2,16 +2,19 @@
 
 The hub wait points only at ports the test owns (a live listener and a port
 nothing listens on); seat-sit runs inside a real pane of a private tmux server
-under a temp root, with its own SEAT_RUNTIMES tree and a stub harness — no
-host seat, no host port, no network.
+under a temp root, with its own SEAT_RUNTIMES tree, its own SEAT_ROOT, a stub
+harness, and a stub `dkt` and `seat` first on PATH — no host seat, no host seat
+map, no host mail, no host port, no network.
 """
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import textwrap
 import time
@@ -21,6 +24,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 WAIT = ROOT / "scripts" / "seat-hub-wait"
 SIT = ROOT / "scripts" / "seat-sit"
+SUPERVISE = ROOT / "scripts" / "seat-supervise"
 REAL_TMUX = shutil.which("tmux")
 
 
@@ -67,7 +71,8 @@ class HubWaitTest(unittest.TestCase):
 
 
 @unittest.skipUnless(REAL_TMUX, "real tmux is required to run seat-sit in a pane")
-class SeatSitTest(unittest.TestCase):
+class PaneCase(unittest.TestCase):
+    """seat-sit in a pane of a private tmux server; every host command it calls is a stub."""
     SEAT = "dying-seat"
 
     def setUp(self):
@@ -80,10 +85,30 @@ class SeatSitTest(unittest.TestCase):
         self.bin.mkdir()
         self.runtime = self.runtimes / self.SEAT
         self.runtime.mkdir()
+        self.board = self.root / "board"
+        self.board.mkdir()
+        (self.board / "alarm-seat").write_text("alarm\n")
+        self.mails = self.root / "mails.log"
+        self.map = self.root / "map.json"
+        self.map.write_text('{"seats": {}}')
+        write_exec(self.bin / "dkt", f"""\
+            #!/bin/sh
+            [ "$*" = "seats --json" ] || exit 9
+            exec cat {self.map}
+            """)
+        self.stub_seat("exit 0")
         self.sock = str(self.root / "tmux.sock")
         self.tmux = [REAL_TMUX, "-S", self.sock, "-f", "/dev/null"]
         self.addCleanup(subprocess.run, [REAL_TMUX, "-S", self.sock, "kill-server"],
                         capture_output=True)
+
+    def stub_seat(self, then):
+        """A `seat` that logs its session and its words, then runs `then`."""
+        write_exec(self.bin / "seat", f"""\
+            #!/bin/sh
+            echo "[$HAPI_SESSION_ID] $*" >>{self.mails}
+            {then}
+            """)
 
     def harness(self, argv, cwd, kind="codex"):
         (self.runtime / "harness.json").write_text(json.dumps({
@@ -91,8 +116,9 @@ class SeatSitTest(unittest.TestCase):
         }))
 
     def sit(self, extra_env=""):
-        command = (f"env SEAT_RUNTIMES={self.runtimes} {extra_env} "
-                   f"{SIT} {self.SEAT}")
+        path = shlex.quote(f"{self.bin}:{os.environ['PATH']}")
+        command = (f"env PATH={path} SEAT_ROOT={self.board} SEAT_RUNTIMES={self.runtimes} "
+                   f"{extra_env} {SIT} {self.SEAT}")
         done = subprocess.run(self.tmux + ["new-session", "-d", "-s", "swarm", "-P", "-F",
                                            "#{pane_id} #{pane_pid}", command],
                               check=True, capture_output=True, text=True)
@@ -114,6 +140,17 @@ class SeatSitTest(unittest.TestCase):
             time.sleep(0.1)
         return False
 
+    def pane_text(self, pane):
+        """What the pane shows, with wrapped lines joined."""
+        return subprocess.run(self.tmux + ["capture-pane", "-p", "-J", "-t", pane],
+                              capture_output=True, text=True).stdout
+
+    def stop(self, pane):
+        subprocess.run(self.tmux + ["kill-session", "-t", "swarm"], capture_output=True)
+        self.assertTrue(self.wait_for(lambda: not self.pane_alive(pane)), "the pane stayed")
+
+
+class SeatSitTest(PaneCase):
     def test_harness_env_is_exported_to_the_launch(self):
         stub = self.bin / "print-env"
         out = self.root / "env.out"
@@ -210,6 +247,229 @@ class SeatSitTest(unittest.TestCase):
         self.assertIn("argv: " + str(stub) + " claude --model claude-fable-5-1", body)
         self.assertIn("exit: 3", body)
         self.assertIn("hapi-chrome: cannot reach the hub", body)
+
+
+class MapModelTest(PaneCase):
+    """The seat map's model wins over the one harness.json states."""
+
+    def setUp(self):
+        super().setUp()
+        self.out = self.root / "argv.out"
+        self.stub = self.bin / "record-argv"
+        write_exec(self.stub, f"""\
+            #!/bin/sh
+            printf '%s\\0' "$@" >{self.out}.tmp
+            mv {self.out}.tmp {self.out}
+            exec sleep 60
+            """)
+
+    def store(self, words):
+        """harness.json in a layout of its own, so an untouched file is told from a rewritten one."""
+        self.stored = {"harness": "codex", "argv": [str(self.stub), *words], "cwd": str(self.root),
+                       "expect_cmds": ["hapi"], "env": {"SOME_NAME": "caf\u00e9"}, "extra": {"n": [1, 2.5, None]}}
+        (self.runtime / "harness.json").write_text(json.dumps(self.stored, indent=3))
+        return (self.runtime / "harness.json").read_bytes()
+
+    def launch(self, extra_env=""):
+        """(the words the harness got, what the pane showed) for one start."""
+        self.out.unlink(missing_ok=True)
+        (self.runtime / "starts.json").unlink(missing_ok=True)  # the hold has its own tests
+        pane, _ = self.sit(extra_env)
+        self.assertTrue(self.wait_for(self.out.exists), "the harness never ran")
+        words, text = self.out.read_text().split("\0")[:-1], self.pane_text(pane)
+        self.stop(pane)
+        return words, text
+
+    def name_model(self, model):
+        self.map.write_text(json.dumps({"seats": {self.SEAT: {"harness": "codex", "model": model}}}))
+
+    def test_the_maps_model_replaces_each_spelling_once(self):
+        self.name_model("new-model")
+        for before, after in ((["--model", "old-model"], ["--model", "new-model"]),
+                              (["--model=old-model"], ["--model=new-model"]),
+                              (["-m", "old-model"], ["-m", "new-model"])):
+            with self.subTest(before=before):
+                self.store(["first word", *before, "old-model", ""])
+                want = ["first word", *after, "old-model", ""]
+                words, text = self.launch()
+                self.assertEqual(words, want)
+                line = [row for row in text.splitlines() if "old-model" in row]
+                self.assertEqual(len(line), 1, text)
+                self.assertIn("new-model", line[0])
+                path = self.runtime / "harness.json"
+                self.assertEqual(json.loads(path.read_text()), {**self.stored, "argv": [str(self.stub), *want]})
+                self.assertEqual([p.name for p in self.runtime.glob("harness.json*")], ["harness.json"])
+                saved, inode = path.read_bytes(), path.stat().st_ino
+                words, text = self.launch()
+                self.assertEqual(words, want)
+                self.assertNotIn("seat-sit:", text)
+                self.assertEqual((path.read_bytes(), path.stat().st_ino), (saved, inode))
+
+    def unchanged(self, words, says, extra_env=""):
+        saved = self.store(words)
+        got, text = self.launch(extra_env)
+        self.assertEqual(got, words)
+        self.assertEqual((self.runtime / "harness.json").read_bytes(), saved)
+        lines = [row for row in text.splitlines() if row.startswith("seat-sit:")]
+        self.assertEqual(len(lines), 1 if says else 0, text)
+        if says:
+            self.assertIn(says, lines[0])
+
+    def test_the_launch_file_is_used_when_the_map_gives_no_other_model(self):
+        words = ["--model", "old-model", "a b"]
+        self.name_model("old-model")
+        self.unchanged(words, None)
+        self.name_model("new-model")
+        self.unchanged(["--verbose", "a b"], None)  # states no model
+        for model in (None, "", 7):
+            with self.subTest(model=model):
+                self.name_model(model)
+                self.unchanged(words, "names no model")
+        self.map.write_text('{"seats": {"other": {"model": "new-model"}}}')
+        self.unchanged(words, "does not know " + self.SEAT)
+
+    def test_the_launch_file_is_used_when_the_map_cannot_be_read(self):
+        words = ["-m", "old-model"]
+        self.map.write_text("not json")
+        self.unchanged(words, "could not be read")
+        self.map.write_bytes(b"\xff\xfe")
+        self.unchanged(words, "could not be checked")
+        write_exec(self.bin / "dkt", """\
+            #!/bin/sh
+            echo "docket: no map" >&2
+            echo "second line" >&2
+            exit 1
+            """)
+        self.unchanged(words, "docket: no map second line")
+        write_exec(self.bin / "dkt", """\
+            #!/bin/sh
+            sleep 60
+            """)
+        started = time.monotonic()
+        self.unchanged(words, "could not be read", "SEAT_MAP_TIMEOUT=0.5")
+        self.assertLess(time.monotonic() - started, 20)
+
+
+class HoldTest(PaneCase):
+    """A seat started over and over waits before it starts again."""
+
+    def setUp(self):
+        super().setUp()
+        self.runs = self.root / "runs.log"
+        stub = self.bin / "exit-at-once"
+        write_exec(stub, f"""\
+            #!/bin/sh
+            echo run >>{self.runs}
+            exit 1
+            """)
+        self.harness([str(stub)], str(self.root))
+        self.starts = self.runtime / "starts.json"
+
+    def count(self):
+        return self.runs.read_text().count("run") if self.runs.exists() else 0
+
+    def sent(self):
+        return self.mails.read_text().splitlines() if self.mails.exists() else []
+
+    def seed(self, *ages):
+        self.starts.write_text(json.dumps([time.time() - age for age in ages]))
+
+    def runs_through(self, extra_env="SEAT_HOLD_WAIT=300"):
+        """One start that launches and ends by itself; returns how long it took."""
+        before, started = self.count(), time.monotonic()
+        pane, _ = self.sit(extra_env)
+        self.assertTrue(self.wait_for(lambda: not self.pane_alive(pane)), "the start was held")
+        self.assertEqual(self.count(), before + 1)
+        return time.monotonic() - started
+
+    def held(self, extra_env="SEAT_HOLD_WAIT=300"):
+        pane, _ = self.sit(extra_env)
+        self.assertTrue(self.wait_for(lambda: "Press Enter" in self.pane_text(pane)), "no hold")
+        return pane
+
+    def test_ten_starts_run_five_times_and_send_one_mail(self):
+        for _ in range(5):
+            self.runs_through()
+        self.assertEqual(self.sent(), [])
+        for number in range(6, 11):
+            pane = self.held("SEAT_HOLD_WAIT=300 HAPI_SESSION_ID=the-seats-own")
+            self.assertIn(f"{self.SEAT} was started {number} times in 30 minutes", self.pane_text(pane))
+            self.assertTrue(self.wait_for(self.sent), "no mail")
+            time.sleep(0.5)
+            self.assertTrue(self.pane_alive(pane), "the held pane did not stand")
+            self.stop(pane)
+        self.assertEqual(self.count(), 5)
+        self.assertEqual(len(json.loads(self.starts.read_text())), 10)
+        mails = self.sent()
+        self.assertEqual(len(mails), 1, mails)
+        self.assertTrue(mails[0].startswith(f"[] send --from sb-watch alarm Seat {self.SEAT} "), mails[0])
+        self.assertRegex(mails[0], r"started 6 times in 30 minutes.* will start at \d+:\d\d [AP]M .*Enter")
+
+    def test_starts_older_than_the_window_are_forgotten(self):
+        for _ in range(5):
+            self.runs_through()
+        self.starts.write_text(json.dumps([t - 1800 for t in json.loads(self.starts.read_text())]))
+        self.runs_through()
+        self.assertEqual(len(json.loads(self.starts.read_text())), 1)
+
+    def test_a_clock_gone_back_or_an_unreadable_file_holds_nothing(self):
+        self.seed(*[-3600] * 9)
+        self.runs_through()
+        for body in (b"not json", b"\xff", b'{"a": 1}', b'["x", null, true, [1], NaN, "y"]'):
+            with self.subTest(body=body):
+                self.starts.write_bytes(body)
+                self.runs_through()
+                self.assertEqual(len(json.loads(self.starts.read_text())), 1)
+
+    def test_a_held_pane_launches_when_the_wait_ends(self):
+        self.seed(5, 4, 3, 2, 1)
+        self.assertGreaterEqual(self.runs_through("SEAT_HOLD_WAIT=3"), 3)
+
+    def test_enter_launches_a_held_pane_at_once(self):
+        self.seed(5, 4, 3, 2, 1)
+        pane = self.held()
+        self.assertEqual(self.count(), 0)
+        subprocess.run(self.tmux + ["send-keys", "-t", pane, "Enter"], check=True)
+        self.assertTrue(self.wait_for(lambda: not self.pane_alive(pane), 20), "Enter did not launch")
+        self.assertEqual(self.count(), 1)
+
+    def test_a_wait_with_no_input_is_waited_out(self):
+        code = ("import importlib.machinery, importlib.util, sys, time\n"
+                "sys.dont_write_bytecode = True\n"
+                "loader = importlib.machinery.SourceFileLoader('supervise', sys.argv[1])\n"
+                "module = importlib.util.module_from_spec(importlib.util.spec_from_loader('supervise', loader))\n"
+                "loader.exec_module(module)\n"
+                "start = time.monotonic()\n"
+                "entered = module.wait_or_enter(start + 1)\n"
+                "print(entered, time.monotonic() - start >= 1)\n")
+        done = subprocess.run([sys.executable, "-c", code, str(SUPERVISE)], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.stdout.strip(), "False True", done.stderr)
+
+    def test_a_mail_that_fails_or_hangs_never_stops_the_launch(self):
+        record = self.runtime / "hold-mail.json"
+        for then, kept in (("exit 1", False), ("sleep 60", True)):
+            with self.subTest(then=then):
+                self.stub_seat(then)
+                self.seed(5, 4, 3, 2, 1)
+                before = len(self.sent())
+                took = self.runs_through("SEAT_HOLD_WAIT=1 SEAT_HOLD_MAIL_TIMEOUT=2")
+                self.assertLess(took, 20)
+                self.assertEqual(len(self.sent()), before + 1)
+                self.assertEqual(record.exists(), kept)  # a known failure is tried again at the next hold
+
+    def test_one_mail_in_six_hours_and_none_without_an_alarm_seat(self):
+        record = self.runtime / "hold-mail.json"
+        for age, mails in ((6 * 3600 - 60, 0), (6 * 3600 + 60, 1)):
+            record.write_text(json.dumps([time.time() - age]))
+            self.seed(5, 4, 3, 2, 1)
+            self.runs_through("SEAT_HOLD_WAIT=0.5")
+            self.assertEqual(len(self.sent()), mails)
+        record.unlink()
+        (self.board / "alarm-seat").unlink()
+        self.seed(5, 4, 3, 2, 1)
+        self.runs_through("SEAT_HOLD_WAIT=0.5")
+        self.assertEqual(len(self.sent()), 1)
 
 
 if __name__ == "__main__":

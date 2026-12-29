@@ -478,10 +478,26 @@ behaviour from the agent-skills library. One line each:
   (`seat-role wake <seat>`; any other word is refused) and link its
   phone (HAPI) session, answering one JSON result, or report why it
   cannot;
-  `seat-role pins` reports each seat's model and effort drift.
+  `seat-role pins` reports each seat's model and effort drift from the
+  seat map. A stated model that drifts is corrected at the seat's next
+  start; a wrapper's own model and the effort are only reported.
 - `kit/scripts/seat-sit` — the stored pane command for a gallery seat:
-  it records the pane target, then replaces itself with seat-supervise.
-- `kit/scripts/seat-supervise` — runs the harness as the pane's foreground
+  it records the pane target, settles the model, then replaces itself
+  with seat-supervise. A seat's model is set in one place, the docket seat
+  map (`seats.<seat>.model` in `dkt seats --json`). When the `argv` in the
+  seat's `harness.json` states another (`--model X`, `--model=X` or
+  `-m X`), the launch uses the map's and `harness.json` is rewritten with
+  it. The copy in `harness.json` is used only when the map cannot be read
+  within 15 seconds, does not know the seat or names no model, and the pane
+  says which. An `argv` that states no model is left alone. A running seat
+  takes a new model at its next start.
+- `kit/scripts/seat-supervise` — holds a seat that is started over and
+  over: when five or more starts came in the 30 minutes before this one
+  (`starts.json` in the seat's runtime directory; a held start counts too),
+  the pane says so and waits 10 minutes, then launches. Enter in the pane
+  launches at once. The seat in `<root>/alarm-seat` gets one mail from
+  `sb-watch` when a hold begins, at most one per seat per 6 hours. Then it
+  runs the harness as the pane's foreground
   process group: tmux still names the harness as the pane's command, a
   HAPI-wrapped harness waits for the hub first, and a harness that dies at
   launch leaves `harness-exit.log` (argv, exit code, last lines) in the

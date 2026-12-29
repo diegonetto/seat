@@ -6,6 +6,13 @@ Notable changes to this crate. Versions follow semantic versioning.
 
 ### Added
 
+- A seat that is started over and over waits. `seat-supervise` keeps the
+  times of a seat's starts for 30 minutes (`starts.json` in its runtime
+  directory); when five or more came before this one, the pane says so
+  and waits 10 minutes before the launch, and Enter launches at once. A
+  held start counts as a start. The seat in `<root>/alarm-seat` gets one
+  mail from `sb-watch` when a hold begins, at most one per seat per 6
+  hours; a mail that fails or hangs never stops the launch.
 - A seat may live in its own folder. `seat-role wake` takes the seat's
   folder from the `cwd` in its `harness.json` instead of assuming
   `~/Projects`: it finds the phone session there, treats that folder's
@@ -52,6 +59,11 @@ Notable changes to this crate. Versions follow semantic versioning.
 
 ### Changed
 
+- A seat starts with the model the docket seat map names. When the
+  `argv` in `harness.json` states another, `seat-sit` launches with the
+  map's and rewrites `harness.json` with it, and the pane names both.
+  When the map cannot be read, does not know the seat or names no model,
+  `harness.json` is used as it is and the pane says why.
 - `pane-door` gives each seat a fixed port from one committed map
   (`DOOR_PORTS`) instead of its position in `dkt seats --names`, so a
   seat joining or leaving no longer moves the others off the ports the
