@@ -163,7 +163,7 @@ def command(argv, *, data=None, timeout=5, cwd=None, deadline=None):
 
 def atomic_write(path, value):
     """Replace path in one step: bytes as given, anything else as one JSON document and a newline."""
-    # Callers hold the role-wake lock; unique temporary names also avoid clobbers.
+    # seat-sit writes harness.json without the role-wake lock; unique temporary names avoid clobbers.
     if not isinstance(value, bytes):
         value = (json.dumps(value) + "\n").encode()
     fd, name = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
