@@ -7,7 +7,7 @@ Notable changes to this crate. Versions follow semantic versioning.
 ### Added
 
 - `pane-door` serves the venture seats: `matter-main` on 7709,
-  `blessing-main` on 7710, `bll-main` on 7711, `dgrok` on 7712.
+  `blessing-main` on 7710, `bll-main` on 7711.
 - A seat that is started over and over waits. `seat-supervise` keeps the
   times of a seat's starts for 30 minutes (`starts.json` in its runtime
   directory); when five or more came before this one, the pane says so
