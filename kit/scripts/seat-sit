@@ -7,6 +7,9 @@
 # foreground process group, and leaves a trace (harness-exit.log) when a
 # harness dies at launch; seat down still stops the harness with the pane.
 #
+# The launch is made whole from the map's row (harness, account, model, effort) and launches.json beside the
+# runtime folders, and harness.json is the record of it; the seat's own words stand in its `own`. A seat whose
+# harness launches.json does not hold starts from harness.json, as follows.
 # The model: when harness.json's argv states one and `dkt seats --json` names
 # another for the seat, the map's is launched and written back to harness.json.
 # When the map cannot be read, or names none, harness.json is used as it is.
@@ -42,6 +45,65 @@ mapfile -d '' -t LAUNCH < <(python3 - "$SEAT" "$RUNTIME" "$HARNESS" "$$" "${TMUX
 import datetime, importlib.util, json, os, pathlib, re, sys
 seat, runtime, harness_path, pane_pid, pane, socket, role_path = sys.argv[1:]
 harness = json.loads(pathlib.Path(harness_path).read_text())
+
+
+def say(line):
+    # stdout is the launch itself, so the pane's lines go to stderr.
+    sys.stderr.write("seat-sit: " + " ".join(line.split()) + "\n")
+
+
+def load_role():
+    # seat-role.py holds the map read and the one rule for what a launch is made of.
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location("seat_role", role_path)
+    role = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(role)
+    return role
+
+
+def read_map(role):
+    """(the map's row for the seat, None) or (None, why there is none)."""
+    try:
+        limit = float(os.environ.get("SEAT_MAP_TIMEOUT", "15"))
+    except ValueError:
+        limit = 15
+    try:
+        seats = role.seat_map(limit)
+    except role.Result as result:
+        return None, result.value["reason"]
+    if seat not in seats:
+        return None, "the seat map does not know " + seat
+    return seats[seat] if isinstance(seats[seat], dict) else {}, None
+
+
+role = row = why = None
+settled = False  # the launch is the map's whole, or must stand as it is
+try:
+    role = load_role()
+    row, why = read_map(role)
+    if row is not None:
+        whole, refused = role.made_launch(seat, row, harness, role.launches(pathlib.Path(runtime).parent))
+        if refused:
+            settled = True
+            say(f"{refused}; launching with harness.json as it is")
+        elif whole:
+            settled = True
+            if whole != harness:
+                say(f"the launch is made anew from the seat map: {whole['harness']}, {row['account']}, {row['model']}")
+                before = pathlib.Path(harness_path + ".before-the-map")  # the last launch somebody wrote by hand
+                try:
+                    if not harness.get("made"):
+                        role.atomic_write(before, harness)
+                    role.atomic_write(pathlib.Path(harness_path), whole)
+                except OSError as error:
+                    say(f"harness.json was not updated: {error}")
+                harness = whole
+        elif row.get("harness") not in (None, harness.get("harness")):
+            settled = True
+            say(f"launches.json does not say how {row['harness']} is started; launching with harness.json as it is")
+except Exception as error:  # the map never stops a launch
+    say(f"the seat map could not be checked ({error!r}); launching with harness.json as it is")
+    role = None
 argv = harness.get("argv") or []
 cwd = harness.get("cwd") or ""
 if not argv or not cwd.startswith("/"):
@@ -89,24 +151,10 @@ if not isinstance(env, dict) or any(
     sys.exit(1)
 
 
-def say(line):
-    # stdout is the launch itself, so the pane's lines go to stderr.
-    sys.stderr.write("seat-sit: " + " ".join(line.split()) + "\n")
-
-
-def map_row(role):
+def stated_row():
     """(the map's model for the seat, its effort or None, "") or (None, None, why there is no model)."""
-    try:
-        limit = float(os.environ.get("SEAT_MAP_TIMEOUT", "15"))
-    except ValueError:
-        limit = 15
-    try:
-        seats = role.seat_map(limit)
-    except role.Result as result:
-        return None, None, result.value["reason"]
-    if seat not in seats:
-        return None, None, "the seat map does not know " + seat
-    row = seats[seat] if isinstance(seats[seat], dict) else {}
+    if row is None:
+        return None, None, why
     model, effort = row.get("model"), row.get("effort")
     if not isinstance(model, str) or not model:
         return None, None, "the seat map names no model for " + seat
@@ -125,16 +173,11 @@ def with_effort(role, argv, effort):
 
 def with_map_row(argv):
     """The argv to launch: the map's model and effort in place of the ones argv states."""
-    # seat-role.py holds the one rule for what counts as stating a model.
-    sys.dont_write_bytecode = True
-    spec = importlib.util.spec_from_file_location("seat_role", role_path)
-    role = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(role)
     stated = role.stated_model([str(arg) for arg in argv])
     if stated is None:
         return argv
     index, prefix, found = stated
-    model, effort, why = map_row(role)
+    model, effort, why = stated_row()
     if model is None:
         say(f"{why}; launching with harness.json's model {found}")
         return argv
@@ -154,10 +197,11 @@ def with_map_row(argv):
     return settled
 
 
-try:
-    argv = with_map_row(argv)
-except Exception as error:  # the map never stops a launch
-    say(f"the seat map could not be checked ({error!r}); launching with harness.json as it is")
+if role and not settled:
+    try:
+        argv = with_map_row(argv)
+    except Exception as error:  # as above
+        say(f"the map's model could not be put in ({error!r}); launching with harness.json as it is")
 out = sys.stdout.buffer
 out.write(str(len(env)).encode() + b"\0")
 for key, value in sorted(env.items()):

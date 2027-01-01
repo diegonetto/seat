@@ -249,8 +249,8 @@ class SeatSitTest(PaneCase):
         self.assertIn("hapi-chrome: cannot reach the hub", body)
 
 
-class MapModelTest(PaneCase):
-    """The seat map's model wins over the one harness.json states."""
+class MapCase(PaneCase):
+    """A seat whose harness records its words, and a seat map to start it by."""
 
     def setUp(self):
         super().setUp()
@@ -282,6 +282,20 @@ class MapModelTest(PaneCase):
 
     def name_model(self, model):
         self.map.write_text(json.dumps({"seats": {self.SEAT: {"harness": "codex", "model": model}}}))
+
+    def unchanged(self, words, says, extra_env=""):
+        saved = self.store(words)
+        got, text = self.launch(extra_env)
+        self.assertEqual(got, words)
+        self.assertEqual((self.runtime / "harness.json").read_bytes(), saved)
+        lines = [row for row in text.splitlines() if row.startswith("seat-sit:")]
+        self.assertEqual(len(lines), 1 if says else 0, text)
+        if says:
+            self.assertIn(says, lines[0])
+
+
+class MapModelTest(MapCase):
+    """The seat map's model wins over the one harness.json states."""
 
     def test_the_maps_model_replaces_each_spelling_once(self):
         self.name_model("new-model")
@@ -327,16 +341,6 @@ class MapModelTest(PaneCase):
         self.map.write_text(json.dumps({"seats": {self.SEAT: row}}))
         self.unchanged(["--model", "new-model"], None)
 
-    def unchanged(self, words, says, extra_env=""):
-        saved = self.store(words)
-        got, text = self.launch(extra_env)
-        self.assertEqual(got, words)
-        self.assertEqual((self.runtime / "harness.json").read_bytes(), saved)
-        lines = [row for row in text.splitlines() if row.startswith("seat-sit:")]
-        self.assertEqual(len(lines), 1 if says else 0, text)
-        if says:
-            self.assertIn(says, lines[0])
-
     def test_the_launch_file_is_used_when_the_map_gives_no_other_model(self):
         words = ["--model", "old-model", "a b"]
         self.name_model("old-model")
@@ -370,6 +374,131 @@ class MapModelTest(PaneCase):
         started = time.monotonic()
         self.unchanged(words, "could not be read", "SEAT_MAP_TIMEOUT=0.5")
         self.assertLess(time.monotonic() - started, 20)
+
+    def test_a_number_in_the_launch_file_never_stops_it(self):
+        self.store(["--port", 3, "--model", "old"])
+        self.stored["harness"] = "claude"
+        (self.runtime / "harness.json").write_text(json.dumps(self.stored))
+        self.map.write_text(json.dumps({"seats": {self.SEAT: {"harness": "claude", "model": "new", "effort": "high"}}}))
+        words, text = self.launch()
+        self.assertEqual(words, ["--port", "3", "--model", "old"])
+        self.assertIn("could not be put in", " ".join(text.split()))
+
+
+class MadeLaunchTest(MapCase):
+    """With launches.json the whole launch is the map's: harness, account, model and effort."""
+
+    def setUp(self):
+        super().setUp()
+        self.env = self.root / "env.out"
+        write_exec(self.stub, f"""\
+            #!/bin/sh
+            env >{self.env}
+            printf '%s\\0' "$@" >{self.out}.tmp
+            mv {self.out}.tmp {self.out}
+            exec sleep 60
+            """)
+        self.known = {
+            "harnesses": {
+                "claude": {"argv": [str(self.stub), "claude", "--model", "{model}", "--effort", "{effort}", "--on"],
+                           "expect_cmds": ["claude", "hapi"], "env": {"WINDOW": "800", "PCT": "80"}},
+                "codex": {"argv": [str(self.stub), "codex", "--model", "{model}", "-c", "effort={effort}"],
+                          "expect_cmds": ["codex"], "codex_bin": "/bin/codex"}},
+            "accounts": {"one": {"harness": "claude"}, "gpt": {"harness": "codex"},
+                         "two": {"harness": "claude", "env": {"LOGIN": "second"}, "expect_cmds": ["second"]}}}
+        self.launches = self.runtimes / "launches.json"
+        self.launches.write_text(json.dumps(self.known))
+
+    def row(self, **over):
+        row = {"harness": "claude", "account": "one", "model": "m1", "effort": "high", **over}
+        self.map.write_text(json.dumps({"seats": {self.SEAT: row}}))
+
+    def kept(self):
+        return json.loads((self.runtime / "harness.json").read_text())
+
+    def test_a_move_is_the_maps_row_and_a_start(self):
+        self.store(["--model", "old"])  # a codex seat of before
+        self.row()
+        words, text = self.launch()
+        self.assertEqual(words, ["claude", "--model", "m1", "--effort", "high", "--on"])
+        self.assertIn("made anew from the seat map: claude, one, m1", " ".join(text.split()))
+        self.assertEqual(self.kept(), {
+            "made": True, "harness": "claude", "cwd": str(self.root), "argv": [str(self.stub), *words],
+            "expect_cmds": ["claude", "hapi"], "env": {"WINDOW": "800", "PCT": "80", "SEAT": self.SEAT}})
+        self.assertEqual(json.loads((self.runtime / "wake-target.json").read_text())["harness"], "claude")
+        saved = (self.runtime / "harness.json").stat().st_ino
+        self.assertNotIn("seat-sit:", self.launch()[1])
+        self.assertEqual((self.runtime / "harness.json").stat().st_ino, saved, "nothing moved, nothing written")
+        self.row(account="two", model="m2", effort=None)
+        self.assertEqual(self.launch()[0], ["claude", "--model", "m2", "--on"], "no effort, no flag")
+        self.assertIn("LOGIN=second", self.env.read_text().splitlines())
+        self.assertEqual(self.kept()["expect_cmds"], ["claude", "hapi", "second"])
+        self.row(harness="codex", account="gpt")
+        self.assertEqual(self.launch()[0], ["codex", "--model", "m1", "-c", "effort=high"])
+        self.assertNotIn("LOGIN=second", self.env.read_text().splitlines())
+        self.assertEqual(self.kept()["codex_bin"], "/bin/codex")
+
+    def test_what_the_seat_states_for_itself_wins_and_stays(self):
+        self.store([])
+        own = {"env": {"PCT": "40"}}
+        (self.runtime / "harness.json").write_text(json.dumps({**self.stored, "own": own}))
+        self.row()
+        for _ in range(2):
+            self.launch()
+            self.assertEqual(self.kept()["own"], own)
+            self.assertEqual(self.kept()["env"], {"WINDOW": "800", "PCT": "40", "SEAT": self.SEAT})
+        self.known["harnesses"]["claude"]["env"]["WINDOW"] = "400"  # one edit for every seat
+        self.launches.write_text(json.dumps(self.known))
+        self.launch()
+        self.assertEqual(self.kept()["env"]["WINDOW"], "400")
+
+    def test_an_account_the_file_does_not_name_never_opens_on_another_login(self):
+        for over in ({"account": "three"}, {"account": "gpt"}, {"account": None}):
+            with self.subTest(over):
+                self.row(**over)
+                self.unchanged(["--model", "old", "--effort", "low"], "launches.json has no account")
+
+    def test_a_launch_that_cannot_work_never_replaces_the_one_that_did(self):
+        for over, says in (({"cwd": "~/x"}, "folder ~/x is not there"), ({"cwd": "/nowhere"}, "folder /nowhere")):
+            with self.subTest(over):
+                self.row(**over)
+                self.unchanged(["--model", "old"], says)
+        self.row()
+        for bad in (True, None, ["x"]):
+            with self.subTest(bad):
+                self.known["harnesses"]["claude"]["env"]["WINDOW"] = bad
+                self.launches.write_text(json.dumps(self.known))
+                self.unchanged(["--model", "old"], "something other than text")
+        self.known["harnesses"]["claude"]["env"]["WINDOW"] = 400000  # a number is meant as its digits
+        self.launches.write_text(json.dumps(self.known))
+        old = self.store(["--model", "old"])
+        self.launch()
+        self.assertEqual(self.kept()["env"]["WINDOW"], "400000")
+        before = self.runtime / "harness.json.before-the-map"
+        self.assertEqual(json.loads(before.read_text()), json.loads(old))
+        self.row(model="m2")
+        self.launch()
+        self.assertEqual(json.loads(before.read_text()), json.loads(old), "a made one never takes its place")
+        by_hand = self.store(["--model", "by-hand"])
+        self.launch()
+        self.assertEqual(json.loads(before.read_text()), json.loads(by_hand), "the last one by hand is kept")
+        self.known["harnesses"]["claude"]["env"]["http_proxy"] = "x"
+        self.launches.write_text(json.dumps(self.known))
+        self.unchanged(["--model", "old"], "a name that is not NAME")
+
+    def test_without_an_effort_only_its_own_words_go(self):
+        self.known["harnesses"]["claude"]["argv"] = [str(self.stub), "--model", "{model}", "--effort={effort}", "--on"]
+        self.launches.write_text(json.dumps(self.known))
+        self.store([])
+        self.row(effort=None)
+        self.assertEqual(self.launch()[0], ["--model", "m1", "--on"])
+
+    def test_a_harness_the_file_does_not_hold_starts_from_its_own_file(self):
+        self.row(harness="other")
+        self.unchanged(["--model", "old"], "does not say how other is started")
+        self.launches.write_text("{torn")
+        self.row()
+        self.unchanged(["--verbose"], "could not be")
 
 
 class HoldTest(PaneCase):

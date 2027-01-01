@@ -17,8 +17,8 @@ another directory. `init` is the only command that creates a board.
 ```sh
 ROOT=$(mktemp -d)
 seat --root "$ROOT" init
-seat --root "$ROOT" register --seat alice --harness local
-seat --root "$ROOT" register --seat bob --harness local
+seat --root "$ROOT" register --seat alice
+seat --root "$ROOT" register --seat bob
 seat --root "$ROOT" send --from alice bob hello
 seat --root "$ROOT" read --seat bob
 ```
@@ -32,7 +32,7 @@ are the command, not a shell line. `up` starts that command. A seat that
 is already running keeps its process until `down` and `up`.
 
 ```sh
-seat --root "$ROOT" register --seat worker --harness local --cwd "$ROOT" -- /bin/sleep 30
+seat --root "$ROOT" register --seat worker --cwd "$ROOT" -- /bin/sleep 30
 seat --root "$ROOT" up worker
 seat --root "$ROOT" status
 seat --root "$ROOT" down worker
@@ -50,7 +50,7 @@ the inbox.
 
 ```
 seat init
-seat register --seat <name> --harness <h> [--model M] [--cwd ABS] [--idle-after DUR] [--mail-limit DUR] [-- CMD...]
+seat register --seat <name> [--cwd ABS] [--idle-after DUR] [--mail-limit DUR] [-- CMD...]
 seat send [--from <from>] <to> <body>
 seat read --seat <name> [--lease | --done <ID>...]
 seat done <ID>...
@@ -312,7 +312,7 @@ delivery rings its webhook instead of posting to a hub session. Stage
 the files, register the seat, and leave the dispatcher running:
 
 ```sh
-seat --root "$ROOT" register --seat matter-grokbot --harness local
+seat --root "$ROOT" register --seat matter-grokbot
 printf 'https://panel.example/hook\n' > "$ROOT/seats/matter-grokbot/webhook.url"
 printf 'bridge-hmac-secret\n'       > "$ROOT/seats/matter-grokbot/bridge.key"
 printf 'Bearer bot-token\n'         > "$ROOT/seats/matter-grokbot/webhook.auth"
@@ -498,8 +498,23 @@ behaviour from the agent-skills library. One line each:
   seat map. A stated model that drifts is corrected at the seat's next
   start; a wrapper's own model and the effort are only reported.
 - `kit/scripts/seat-sit` — the stored pane command for a gallery seat:
-  it records the pane target, settles the model and effort, then replaces itself
-  with seat-supervise. A seat's model is set in one place, the docket seat
+  it settles the launch, records the pane target, then replaces itself
+  with seat-supervise. With `launches.json` in the folder that holds the
+  seats' runtime folders, the launch is made whole from the seat map's row
+  (`harness`, `account`, `model`, `effort`, `cwd`), so a seat moves by an
+  edit of its row and a start:
+
+  ```json
+  {"harnesses": {"claude": {"argv": ["/path/hapi", "claude", "--model", "{model}", "--effort", "{effort}"],
+                            "expect_cmds": ["claude", "hapi"], "env": {"NAME": "for every claude seat"}}},
+   "accounts": {"second-login": {"harness": "claude", "env": {"NAME": "what this login needs"}}}}
+  ```
+
+  `harness.json` is then the record of the last launch; `own.env` in it is
+  the seat's own and wins. An account the file does not name for that
+  harness is refused (the last launch written by hand stays beside it as
+  `harness.json.before-the-map`), and a harness it does not hold is none of its
+  business: those seats start from `harness.json`, as follows. A seat's model is set in one place, the docket seat
   map (`seats.<seat>.model` in `dkt seats --json`). When the `argv` in the
   seat's `harness.json` states another (`--model X`, `--model=X` or
   `-m X`), the launch uses the map's and `harness.json` is rewritten with

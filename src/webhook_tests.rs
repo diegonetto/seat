@@ -214,7 +214,7 @@ fn payload_fallback_ring_once_pins_the_whole_post() {
 fn kotek_board(hook_url: &str) -> PathBuf {
     let root = temp_board("kotek");
     for name in ["kotek-grokbot", "inbox", "other"] {
-        verbs::cmd_register(&root, name, "sb", None, None, Vec::new(), None, None).unwrap();
+        verbs::cmd_register(&root, name, None, Vec::new(), None, None).unwrap();
     }
     let dir = kotek_dir(&root);
     std::fs::write(dir.join(webhook::URL_FILE), format!("{hook_url}\n")).unwrap();
@@ -565,7 +565,7 @@ fn route_of_is_hapi_then_webhook_then_pull() {
     use crate::identity::Bindings;
     let root = temp_board("route-of");
     for name in ["bound", "hooked", "pulled"] {
-        verbs::cmd_register(&root, name, "sb", None, None, Vec::new(), None, None).unwrap();
+        verbs::cmd_register(&root, name, None, Vec::new(), None, None).unwrap();
     }
     for name in ["bound", "hooked"] {
         let url = seat::seat_dir(&root, name).join(webhook::URL_FILE);

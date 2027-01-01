@@ -25,8 +25,6 @@ fn status_prints_asleep_from_the_record() {
     verbs::cmd_register(
         &root,
         "snorlax",
-        "sb",
-        None,
         Some(cwd),
         vec!["/bin/sleep".into(), "30".into()],
         Some("30m".into()),
@@ -79,16 +77,14 @@ fn status_presence_and_mail_are_separate() {
     verbs::cmd_register(
         &root,
         "paned",
-        "sb",
-        None,
         Some(cwd),
         vec!["/bin/sleep".into(), "30".into()],
         None,
         None,
     )
     .unwrap();
-    verbs::cmd_register(&root, "quiet", "sb", None, None, vec![], None, None).unwrap();
-    verbs::cmd_register(&root, "stocked", "sb", None, None, vec![], None, None).unwrap();
+    verbs::cmd_register(&root, "quiet", None, vec![], None, None).unwrap();
+    verbs::cmd_register(&root, "stocked", None, vec![], None, None).unwrap();
     let state = root.join("tmux.state");
     let _env = lock_env(&[
         ("SEAT_TMUX", fake_tmux().into()),
@@ -132,8 +128,6 @@ fn session_verbs_drive_the_fake_multiplexer() {
         verbs::cmd_register(
             &root,
             name,
-            "sb",
-            None,
             Some(cwd.clone()),
             vec!["/bin/sleep".into(), "30".into()],
             None,
@@ -311,17 +305,7 @@ fn down_kills_a_live_pane_listed_after_a_dead_one() {
     let root = temp_board("session-down-dead-first");
     let cwd = root.display().to_string();
     let reg = |cmd: Vec<String>| {
-        verbs::cmd_register(
-            &root,
-            "opus",
-            "sb",
-            None,
-            Some(cwd.clone()),
-            cmd,
-            None,
-            None,
-        )
-        .unwrap();
+        verbs::cmd_register(&root, "opus", Some(cwd.clone()), cmd, None, None).unwrap();
     };
     let state = root.join("tmux.state");
     let _env = lock_env(&[
@@ -368,8 +352,6 @@ fn down_takes_a_name_twice_as_one_target() {
     verbs::cmd_register(
         &root,
         "opus",
-        "sb",
-        None,
         Some(cwd),
         vec!["/bin/sleep".into(), "30".into()],
         None,
@@ -490,7 +472,7 @@ fn up_starts_the_stored_command() {
     let root = temp_board("session-launch");
     let cwd = root.display().to_string();
     let reg = |name: &str, cwd: Option<String>, cmd: Vec<String>| {
-        verbs::cmd_register(&root, name, "sb", None, cwd, cmd, None, None).unwrap();
+        verbs::cmd_register(&root, name, cwd, cmd, None, None).unwrap();
     };
     let sleep30 = || vec!["/bin/sleep".to_string(), "30".to_string()];
     reg("runner", Some(cwd.clone()), sleep30());
@@ -622,8 +604,6 @@ fn up_failure_message_pins_the_start_seat_refusal() {
     verbs::cmd_register(
         &root,
         "nope",
-        "sb",
-        None,
         Some(cwd.clone()),
         vec!["seat-fail".to_string()],
         None,

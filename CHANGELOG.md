@@ -6,6 +6,15 @@ Notable changes to this crate. Versions follow semantic versioning.
 
 ### Changed
 
+- A seat's launch is made from the seat map at every start: harness,
+  account, model and effort, in the words of `launches.json` beside the
+  seats' runtime folders, which also holds what a harness starts with for
+  every seat. `harness.json` is the record of it; what a seat states for
+  itself stands there as `own`. An account the file does not name is
+  refused, and the seat starts as before. Without the file nothing changes.
+- `seat register` keeps no harness and no model: a seat that had moved
+  still read as what it was registered as. `--harness` and `--model` are
+  taken and say so.
 - Only the owner writes as the owner. `seat send` without `--from` from
   a process that is no seat's session went out as `inbox`, his own
   seat; it is refused now, and so is `--from inbox` from anything but

@@ -11,9 +11,6 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Meta {
-    pub harness: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -372,15 +369,14 @@ mod tests {
         let root = temp_board("seat-meta");
         let dir = create(&root, "alpha").unwrap();
         // Keys this struct no longer has, such as the retired
-        // `lifecycle` and `session`, parse and are dropped on the next
-        // write.
+        // `harness`, `model`, `lifecycle` and `session`, parse and are
+        // dropped on the next write.
         std::fs::write(
             meta_path(&dir),
-            "{\"harness\":\"h\",\"lifecycle\":\"poller\",\"session\":\"s\"}",
+            "{\"harness\":\"h\",\"model\":\"m\",\"lifecycle\":\"poller\",\"session\":\"s\"}",
         )
         .unwrap();
         let meta = read_meta(&dir).unwrap();
-        assert_eq!(meta.harness, "h");
         write_meta(&dir, &meta).unwrap();
         let mode = std::fs::metadata(meta_path(&dir))
             .unwrap()
@@ -388,8 +384,9 @@ mod tests {
             .mode();
         assert_eq!(mode & 0o777, 0o600);
         let raw = std::fs::read_to_string(meta_path(&dir)).unwrap();
-        assert!(!raw.contains("lifecycle"), "raw meta: {raw}");
-        assert!(!raw.contains("session"), "raw meta: {raw}");
+        for gone in ["harness", "model", "lifecycle", "session"] {
+            assert!(!raw.contains(gone), "raw meta: {raw}");
+        }
     }
 
     #[test]
@@ -399,8 +396,6 @@ mod tests {
         write_meta(
             &dir,
             &Meta {
-                harness: "h".into(),
-                model: Some("m".into()),
                 last_seen: Some("t0".into()),
                 last_drained: Some("t1".into()),
                 cwd: Some("/w".into()),
@@ -414,8 +409,6 @@ mod tests {
             std::fs::read_to_string(meta_path(&dir)).unwrap(),
             concat!(
                 "{\n",
-                "  \"harness\": \"h\",\n",
-                "  \"model\": \"m\",\n",
                 "  \"last_seen\": \"t0\",\n",
                 "  \"last_drained\": \"t1\",\n",
                 "  \"cwd\": \"/w\",\n",
@@ -438,12 +431,7 @@ mod tests {
     fn meta_without_mail_limit_keeps_its_bytes() {
         let root = temp_board("seat-meta-no-limit");
         let dir = create(&root, "alpha").unwrap();
-        let old = concat!(
-            "{\n",
-            "  \"harness\": \"h\",\n",
-            "  \"idle_after\": \"30m\"\n",
-            "}\n",
-        );
+        let old = concat!("{\n", "  \"idle_after\": \"30m\"\n", "}\n",);
         std::fs::write(meta_path(&dir), old).unwrap();
         let meta = read_meta(&dir).unwrap();
         assert_eq!(meta.mail_limit, None);
@@ -459,7 +447,6 @@ mod tests {
         // Absent launch fields are omitted from the file, and a meta
         // written without them parses unchanged.
         let old = Meta {
-            harness: "h".into(),
             ..Default::default()
         };
         write_meta(&dir, &old).unwrap();
@@ -503,7 +490,7 @@ mod tests {
             Err(SeatError::CorruptMeta { .. })
         ));
         // A wrong type for a known field is corrupt too.
-        std::fs::write(meta_path(&dir), "{\"harness\":7}").unwrap();
+        std::fs::write(meta_path(&dir), "{\"cwd\":7}").unwrap();
         assert!(matches!(
             read_meta(&dir),
             Err(SeatError::CorruptMeta { .. })
@@ -519,7 +506,6 @@ mod tests {
         write_meta(
             &dir,
             &Meta {
-                harness: "sb".into(),
                 ..Default::default()
             },
         )
@@ -551,7 +537,7 @@ mod tests {
         let dir3 = dir.clone();
         let a = std::thread::spawn(move || {
             for i in 0..100usize {
-                update_meta(&dir2, |m| m.model = Some(format!("m{i}"))).unwrap();
+                update_meta(&dir2, |m| m.idle_after = Some(format!("{i}m"))).unwrap();
             }
         });
         let b = std::thread::spawn(move || {
@@ -562,7 +548,7 @@ mod tests {
         a.join().unwrap();
         b.join().unwrap();
         let meta = read_meta(&dir).unwrap();
-        assert!(meta.model.is_some(), "model updates survived");
+        assert!(meta.idle_after.is_some(), "the other updates survived");
         assert!(meta.last_seen.is_some(), "last_seen updates survived");
     }
 
@@ -581,7 +567,7 @@ mod tests {
                 let mut reads = 0usize;
                 while !stop2.load(std::sync::atomic::Ordering::SeqCst) {
                     let meta = read_meta(&dir2).expect("parse");
-                    assert_eq!(meta.harness, "sb");
+                    assert!(meta.cwd.is_none());
                     reads += 1;
                 }
                 assert!(reads > 0, "reader made no reads");
@@ -594,7 +580,7 @@ mod tests {
         let started = std::time::Instant::now();
         for i in 0..50usize {
             update_meta(&dir, |m| m.last_seen = Some(format!("ts{i}"))).unwrap();
-            update_meta(&dir, |m| m.model = Some(format!("m{i}"))).unwrap();
+            update_meta(&dir, |m| m.idle_after = Some(format!("{i}m"))).unwrap();
         }
         assert!(
             started.elapsed() < std::time::Duration::from_secs(30),

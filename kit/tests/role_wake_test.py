@@ -1140,6 +1140,34 @@ class RoleWakeTest(unittest.TestCase):
                     path.unlink()
                 (self.root / 'calls.jsonl').unlink()
 
+    def moved(self):
+        """A claude seat whose map row says it was codex until now: harness.json is still of before."""
+        old = {**json.loads(self.harness.read_text()), 'harness': 'codex', 'argv': ['/old/hapi', 'codex']}
+        self.harness.write_text(json.dumps(old))
+        known = {'harnesses': {'claude': {'argv': [str(self.home / '.local/bin/hapi'), 'claude', '--model', '{model}'],
+                                          'expect_cmds': ['claude', 'hapi']}},
+                 'accounts': {'claude-personal': {'harness': 'claude'}}}
+        (self.runtime.parent / 'launches.json').write_text(json.dumps(known))
+        self.state['map']['seats'][self.seat]['cwd'] = self.folder
+        self.save()
+        return old
+
+    def test_a_down_seat_the_map_moved_starts_on_the_new_harness(self):
+        self.down_fixture()
+        self.state['plain_up'] = True  # seat-sit, not the wake, writes the launch
+        old = self.moved()
+        self.assert_started_down(self.invoke())
+        self.assertEqual(json.loads(self.harness.read_text()), old)  # seat-sit's to write, when the pane starts
+
+    def test_a_running_seat_the_map_moved_is_left_alone(self):
+        old = self.moved()
+        self.state['swarm'] = [self.seat]
+        self.save()
+        value = self.invoke()
+        self.assertEqual(value['status'], 'failed')
+        self.assertIn('still running in the swarm; nothing was started', value['reason'])
+        self.assertEqual(json.loads(self.harness.read_text()), old)
+
     def test_down_missing_target_counts_as_down(self):
         self.down_fixture()
         (self.runtime / 'wake-target.json').unlink()

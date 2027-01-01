@@ -635,7 +635,7 @@ pub mod dispatchkit {
     pub fn board_with(seats: &[(&str, &str)]) -> PathBuf {
         let root = temp_board("dispatch");
         for (seat, _) in seats {
-            verbs::cmd_register(&root, seat, "sb", None, None, Vec::new(), None, None).unwrap();
+            verbs::cmd_register(&root, seat, None, Vec::new(), None, None).unwrap();
         }
         write_bindings(&root, seats);
         root

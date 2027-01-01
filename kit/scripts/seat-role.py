@@ -18,6 +18,7 @@ from pathlib import Path
 
 
 UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 URL = re.compile(r"https://hapi\.bll\.dev/sessions/(" + UUID + r")\Z")
 BUSY = re.compile(
     r"esc to interrupt|thinking|working\s*\(|working…|^\s*[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]|"
@@ -218,7 +219,8 @@ class Wake:
         self.home = Path(os.environ.get("SEAT_ROLE_HOME", str(Path.home())))
         self.projects = self.home / "Projects"
         # One seat list: the docket map names the seat, kind, label and account (the tables and roles.json are gone).
-        self.seat, record = name, seat_row(name)
+        self.seat, self.record = name, seat_row(name)
+        record = self.record
         kind, account, label = record.get("harness"), record.get("account"), record.get("name")
         if (not isinstance(kind, str) or not kind
                 or not isinstance(account, str)
@@ -504,6 +506,14 @@ class Wake:
             atomic_write(self.harness_path, backup.read_bytes())
         fail(reason)
 
+    def take_maps_harness(self):
+        """The map moved the seat to another harness: a seat that is down starts there, a running one is left alone."""
+        made, _why = made_launch(self.seat, self.record, self.harness, launches(self.runtime.parent))
+        if made is None:
+            return
+        self.swarm_confirms_down()  # fails when it runs
+        self.harness = made  # seat-sit makes the same one and writes it, when the pane starts
+
     def start_down(self, wrapped, preflight_deadline):
         """The seat has no pane (after a reboot, no tmux server): start it.
 
@@ -562,6 +572,8 @@ class Wake:
             # Leave polling/HTTP overhead room in the already-awake 30s target.
             preflight_deadline = time.monotonic() + 45
             self.harness = read_json(self.harness_path)
+            if self.harness.get("harness") != self.kind:
+                self.take_maps_harness()
             argv, cwd = self.harness.get("argv"), self.harness.get("cwd")
             if (self.harness.get("harness") != self.kind or not isinstance(argv, list) or not argv
                     or not all(isinstance(arg, str) and arg for arg in argv)
@@ -638,6 +650,57 @@ class Wake:
                 raise
             self.harness = changed
             self.await_session(target, "the seat restarted, but no phone session appeared within 60 seconds", backup)
+
+
+def launches(runtimes):
+    """`launches.json` beside the seats' runtime folders: how each harness is started and what each account adds to it.
+    Missing is none: every seat then starts from its own harness.json."""
+    path = Path(runtimes) / "launches.json"
+    return read_json(path) if path.exists() else {}
+
+
+def made_launch(seat, row, harness, known):
+    """(harness.json as the map's `row` and launches.json (`known`) make it, None), or (None, why they cannot).
+
+    The seat's own file gives its `cwd` when the map has none, and `own.env`, which wins over the harness's and the
+    account's. `{model}` and `{effort}` in the harness's words are the row's; with no effort the word that holds it
+    goes, with the flag it belongs to. What is made is checked here, before it stands in place of a launch that
+    worked. An account launches.json does not list, or lists for another harness, is refused: a
+    seat must never open on a login nobody named."""
+    kind, account = row.get("harness"), row.get("account")
+    model, effort = row.get("model"), row.get("effort")
+    shape = (known.get("harnesses") or {}).get(kind)
+    if not shape:
+        return None, None
+    plan = (known.get("accounts") or {}).get(account)
+    if not plan or plan.get("harness") != kind:
+        return None, f"launches.json has no account {account} for {kind}"
+    if not isinstance(model, str) or not model:
+        return None, f"the seat map names no model for {seat}"
+    words = []
+    for word in shape["argv"]:
+        if "{effort}" in word and not effort:
+            if not word.startswith("-"):
+                words.pop()  # the flag before it
+        else:
+            words.append(word.replace("{model}", model).replace("{effort}", effort or ""))
+    own = harness.get("own") or {}
+    made = {"made": True, "harness": kind, "cwd": row.get("cwd") or harness.get("cwd"), "argv": words,
+            "expect_cmds": [*shape["expect_cmds"], *plan.get("expect_cmds", [])],
+            "env": {name: str(value) if type(value) is int else value for name, value in
+                    {**shape.get("env", {}), **plan.get("env", {}), "SEAT": seat, **own.get("env", {})}.items()}}
+    if "codex_bin" in shape:
+        made["codex_bin"] = shape["codex_bin"]
+    if own:
+        made["own"] = own
+    texts = [*words, *made["expect_cmds"], *made["env"].values()]
+    if not words or not all(isinstance(text, str) and "\0" not in text for text in texts):
+        return None, f"launches.json has something other than text for {kind} or {account}"
+    if not all(ENV_NAME.fullmatch(name) for name in made["env"]):
+        return None, f"launches.json or the seat's own env has a name that is not NAME for {kind} or {account}"
+    if not isinstance(made["cwd"], str) or not made["cwd"].startswith("/") or not Path(made["cwd"]).is_dir():
+        return None, f"the folder {made['cwd']} is not there"
+    return made, None
 
 
 def stated_model(argv):

@@ -26,8 +26,6 @@ pub fn cmd_init(root: &Path) -> Result<()> {
 pub fn cmd_register(
     root: &Path,
     name: &str,
-    harness: &str,
-    model: Option<String>,
     cwd: Option<String>,
     cmd: Vec<String>,
     idle_after: Option<String>,
@@ -77,8 +75,6 @@ pub fn cmd_register(
         seat::create(root, name)?;
         let launch_changed = cwd.is_some() || !cmd.is_empty();
         let mut meta = seat::Meta {
-            harness: harness.to_string(),
-            model,
             last_seen: Some(seat::now_ts()),
             ..Default::default()
         };
@@ -93,14 +89,12 @@ pub fn cmd_register(
     seat::create(root, name)?;
     msg::mint_token(&seat::token_path(&dir))?;
     let mut meta = seat::Meta {
-        harness: harness.to_string(),
-        model,
         last_seen: Some(seat::now_ts()),
         ..Default::default()
     };
     apply_launch_fields(&mut meta, cwd, cmd, idle_after, mail_limit);
     seat::write_meta(&dir, &meta)?;
-    println!("registered seat '{name}' (harness={harness})");
+    println!("registered seat '{name}'");
     println!("token: {}", seat::token_path(&dir).display());
     Ok(())
 }

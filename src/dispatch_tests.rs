@@ -797,8 +797,8 @@ fn alarm_mail(root: &std::path::Path) -> Vec<String> {
 /// The alarm sink's board: `sb-watch` registered with a token, plus a
 /// watcher seat named in `<root>/alarm-seat`.
 fn watch_board(root: &std::path::Path, watcher: &str) {
-    verbs::cmd_register(root, alarm::SEAT, "sb", None, None, Vec::new(), None, None).unwrap();
-    verbs::cmd_register(root, watcher, "sb", None, None, Vec::new(), None, None).unwrap();
+    verbs::cmd_register(root, alarm::SEAT, None, Vec::new(), None, None).unwrap();
+    verbs::cmd_register(root, watcher, None, Vec::new(), None, None).unwrap();
     std::fs::write(root.join("alarm-seat"), format!("{watcher}\n")).unwrap();
 }
 
@@ -1087,7 +1087,7 @@ fn alarm_matrix_once_per_cause_and_recovery() {
     // logging their line and stay silent on the alarm (the latch
     // holds), and a successful ring clears.
     let hook = FakeWebhook::start();
-    verbs::cmd_register(&root, "grok", "sb", None, None, Vec::new(), None, None).unwrap();
+    verbs::cmd_register(&root, "grok", None, Vec::new(), None, None).unwrap();
     let gdir = seat::seat_dir(&root, "grok");
     std::fs::write(gdir.join(webhook::URL_FILE), format!("{}\n", hook.url())).unwrap();
     std::fs::write(gdir.join("bridge.key"), "k\n").unwrap();
@@ -1157,7 +1157,7 @@ fn posted_item(
     name: &str,
 ) -> (String, String) {
     if !seat::seat_dir(root, from).exists() {
-        verbs::cmd_register(root, from, "sb", None, None, Vec::new(), None, None).unwrap();
+        verbs::cmd_register(root, from, None, Vec::new(), None, None).unwrap();
     }
     let id = verbs::send(root, Some(from), seat_name, "a long turn", None)
         .unwrap()
@@ -1726,7 +1726,7 @@ fn dispatch_state_and_alarms_survive_a_reload() {
     let _env = crate::testutil::throwaway_home();
     use std::os::unix::fs::PermissionsExt;
     let root = crate::testutil::dispatchkit::board_with(&[]);
-    verbs::cmd_register(&root, "alpha", "sb", None, None, Vec::new(), None, None).unwrap();
+    verbs::cmd_register(&root, "alpha", None, Vec::new(), None, None).unwrap();
     let dir = seat::seat_dir(&root, "alpha");
     let mut state = dstate::DispatchState {
         session: Some("s1".into()),
@@ -1774,7 +1774,7 @@ fn dispatch_state_and_alarms_survive_a_reload() {
 #[test]
 fn dispatch_json_full_bytes_are_pinned() {
     let root = crate::testutil::dispatchkit::board_with(&[]);
-    verbs::cmd_register(&root, "alpha", "sb", None, None, Vec::new(), None, None).unwrap();
+    verbs::cmd_register(&root, "alpha", None, Vec::new(), None, None).unwrap();
     let dir = seat::seat_dir(&root, "alpha");
     let mut state = dstate::DispatchState {
         session: Some("s1".into()),
@@ -1888,8 +1888,8 @@ fn dispatch_alarms_json_full_bytes_are_pinned() {
 #[test]
 fn without_alarm_seat_the_log_line_is_the_whole_alarm() {
     let root = crate::testutil::dispatchkit::board_with(&[]);
-    verbs::cmd_register(&root, "alpha", "sb", None, None, Vec::new(), None, None).unwrap();
-    verbs::cmd_register(&root, alarm::SEAT, "sb", None, None, Vec::new(), None, None).unwrap();
+    verbs::cmd_register(&root, "alpha", None, Vec::new(), None, None).unwrap();
+    verbs::cmd_register(&root, alarm::SEAT, None, Vec::new(), None, None).unwrap();
     alarm::fire(&root, Some("alpha"), alarm::SESSION_INACTIVE, "s1 gone").unwrap();
     alarm::fire(&root, Some("alpha"), alarm::SESSION_INACTIVE, "again").unwrap();
     assert_eq!(
@@ -1921,8 +1921,8 @@ fn without_alarm_seat_the_log_line_is_the_whole_alarm() {
 #[test]
 fn an_alarm_seat_naming_a_missing_seat_is_a_failed_sink() {
     let root = crate::testutil::dispatchkit::board_with(&[]);
-    verbs::cmd_register(&root, "alpha", "sb", None, None, Vec::new(), None, None).unwrap();
-    verbs::cmd_register(&root, alarm::SEAT, "sb", None, None, Vec::new(), None, None).unwrap();
+    verbs::cmd_register(&root, "alpha", None, Vec::new(), None, None).unwrap();
+    verbs::cmd_register(&root, alarm::SEAT, None, Vec::new(), None, None).unwrap();
     std::fs::write(root.join("alarm-seat"), "ghost\n").unwrap();
     alarm::fire(&root, Some("alpha"), alarm::SESSION_INACTIVE, "s1 gone").unwrap();
     let log = log_text(&root);
@@ -2147,8 +2147,6 @@ fn up_and_seen(
     verbs::cmd_register(
         &root,
         seat,
-        "sb",
-        None,
         Some(root.display().to_string()),
         vec!["/bin/sleep".into(), "30".into()],
         Some("30m".into()),
@@ -2429,8 +2427,6 @@ fn a_seat_without_a_threshold_or_seen_pane_never_sleeps() {
     verbs::cmd_register(
         &root,
         "opus",
-        "sb",
-        None,
         Some(root.display().to_string()),
         vec!["/bin/sleep".into(), "30".into()],
         None,
@@ -2440,8 +2436,6 @@ fn a_seat_without_a_threshold_or_seen_pane_never_sleeps() {
     verbs::cmd_register(
         &root,
         "drowsy",
-        "sb",
-        None,
         Some(root.display().to_string()),
         vec!["/bin/sleep".into(), "30".into()],
         Some("30m".into()),
@@ -2617,7 +2611,7 @@ fn a_failed_wake_leaves_the_seat_asleep() {
     ];
     for case in cases {
         let root = board_with(&[]);
-        verbs::cmd_register(&root, "opus", "sb", None, None, Vec::new(), None, None).unwrap();
+        verbs::cmd_register(&root, "opus", None, Vec::new(), None, None).unwrap();
         let kit_dir = stub_kit(
             "wake-fail",
             Some(r#"{"seats":{"opus":{}}}"#),
@@ -2693,7 +2687,7 @@ fn a_failed_wake_leaves_the_seat_asleep() {
 #[test]
 fn the_scan_wakes_an_asleep_seat_the_binding_no_longer_names() {
     let root = board_with(&[]); // no bindings file at all
-    verbs::cmd_register(&root, "opus", "sb", None, None, Vec::new(), None, None).unwrap();
+    verbs::cmd_register(&root, "opus", None, Vec::new(), None, None).unwrap();
     let kit_dir = stub_kit(
         "scan-wake",
         Some(r#"{"seats":{"opus":{}}}"#),
@@ -2748,7 +2742,7 @@ fn the_scan_wakes_an_asleep_seat_the_binding_no_longer_names() {
 #[test]
 fn the_scan_wakes_an_asleep_seat_that_also_holds_a_webhook_url() {
     let root = board_with(&[]); // no bindings file at all
-    verbs::cmd_register(&root, "opus", "sb", None, None, Vec::new(), None, None).unwrap();
+    verbs::cmd_register(&root, "opus", None, Vec::new(), None, None).unwrap();
     // A leftover hook file must not capture the wake retry.
     std::fs::write(
         seat::seat_dir(&root, "opus").join(webhook::URL_FILE),
@@ -2924,8 +2918,6 @@ fn mail_to_an_unfinished_sleep_cancels_the_kill_and_delivers() {
     verbs::cmd_register(
         &root,
         "opus",
-        "sb",
-        None,
         Some(root.display().to_string()),
         vec!["/bin/sleep".into(), "30".into()],
         Some("30m".into()),
@@ -3062,8 +3054,6 @@ fn a_pending_sleep_never_kills_a_replacement_pane() {
     verbs::cmd_register(
         &root,
         "stay",
-        "sb",
-        None,
         Some(root.display().to_string()),
         vec!["/bin/sleep".into(), "30".into()],
         None,
@@ -3405,8 +3395,6 @@ fn the_sleep_kills_the_pane_the_mark_names_not_the_first_listed() {
     verbs::cmd_register(
         &root,
         "opus",
-        "sb",
-        None,
         Some(root.display().to_string()),
         vec!["seat-die".into()],
         Some("30m".into()),
@@ -3419,8 +3407,6 @@ fn the_sleep_kills_the_pane_the_mark_names_not_the_first_listed() {
     verbs::cmd_register(
         &root,
         "opus",
-        "sb",
-        None,
         Some(root.display().to_string()),
         vec!["/bin/sleep".into(), "30".into()],
         Some("30m".into()),
@@ -4317,8 +4303,8 @@ fn a_successful_wake_pass_full_outputs_are_pinned() {
 #[test]
 fn failed_and_up_wake_passes_full_outputs_are_pinned() {
     let root = board_with(&[]);
-    verbs::cmd_register(&root, "opus", "sb", None, None, Vec::new(), None, None).unwrap();
-    verbs::cmd_register(&root, "bll", "sb", None, None, Vec::new(), None, None).unwrap();
+    verbs::cmd_register(&root, "opus", None, Vec::new(), None, None).unwrap();
+    verbs::cmd_register(&root, "bll", None, Vec::new(), None, None).unwrap();
     let body = r#"
 { [ "$1" = "wake" ] && { [ "$2" = "opus" ] || [ "$2" = "bll" ]; }; } || { echo "stub: expected wake opus|bll, got $*" >&2; exit 9; }
 if [ "$2" = "opus" ]; then
@@ -4422,8 +4408,6 @@ fn held_wake_resume_and_settle_passes_full_outputs_are_pinned() {
         verbs::cmd_register(
             &root,
             seat,
-            "sb",
-            None,
             Some(root.display().to_string()),
             vec!["/bin/sleep".into(), "30".into()],
             None,
@@ -4755,8 +4739,6 @@ fn the_scan_settles_a_pending_sleep_with_no_binding_and_no_mail() {
     verbs::cmd_register(
         &root,
         "opus",
-        "sb",
-        None,
         Some(root.display().to_string()),
         vec!["/bin/sleep".into(), "30".into()],
         None,
@@ -4939,7 +4921,7 @@ fn a_stored_working_item_returns_to_posted_when_the_session_stops_thinking() {
 fn a_pass_writes_the_heartbeat_on_a_pull_board() {
     let root = crate::testutil::temp_board("dispatch-heartbeat");
     // A registered seat with no binding and no webhook.url: pull.
-    verbs::cmd_register(&root, "parked", "sb", None, None, Vec::new(), None, None).unwrap();
+    verbs::cmd_register(&root, "parked", None, Vec::new(), None, None).unwrap();
     let beat = root.join("dispatch-heartbeat");
     assert!(!beat.exists(), "nothing before the first pass");
     one_pass_scan(&root);

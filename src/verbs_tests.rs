@@ -21,21 +21,9 @@ fn setup() -> std::path::PathBuf {
 #[test]
 fn register_writes_meta_and_token() {
     let root = setup();
-    cmd_register(
-        &root,
-        "alpha",
-        "sb",
-        Some("glm".into()),
-        None,
-        Vec::new(),
-        None,
-        None,
-    )
-    .unwrap();
+    cmd_register(&root, "alpha", None, Vec::new(), None, None).unwrap();
     let dir = seat::seat_dir(&root, "alpha");
     let meta = seat::read_meta(&dir).unwrap();
-    assert_eq!(meta.harness, "sb");
-    assert_eq!(meta.model.as_deref(), Some("glm"));
     assert!(meta.last_seen.is_some());
     assert!(seat::token_path(&dir).is_file());
 }
@@ -53,21 +41,9 @@ fn register_with_only_a_token_file_still_writes_meta() {
     assert!(!seat::meta_path(&dir).exists());
     let token_before = std::fs::read(seat::token_path(&dir)).unwrap();
 
-    cmd_register(
-        &root,
-        "alpha",
-        "sb",
-        Some("glm".into()),
-        None,
-        Vec::new(),
-        None,
-        None,
-    )
-    .unwrap();
+    cmd_register(&root, "alpha", None, Vec::new(), None, None).unwrap();
 
     let meta = seat::read_meta(&dir).unwrap();
-    assert_eq!(meta.harness, "sb");
-    assert_eq!(meta.model.as_deref(), Some("glm"));
     assert!(meta.last_seen.is_some());
     assert_eq!(meta.cwd, None);
     assert_eq!(meta.cmd, None);
@@ -96,8 +72,6 @@ fn register_with_only_a_token_file_and_a_launch_flag_writes_meta() {
     cmd_register(
         &root,
         "alpha",
-        "sb",
-        Some("glm".into()),
         Some(cwd.clone()),
         vec!["/bin/sleep".into(), "5".into()],
         Some("30m".into()),
@@ -106,8 +80,6 @@ fn register_with_only_a_token_file_and_a_launch_flag_writes_meta() {
     .unwrap();
 
     let meta = seat::read_meta(&dir).unwrap();
-    assert_eq!(meta.harness, "sb");
-    assert_eq!(meta.model.as_deref(), Some("glm"));
     assert!(meta.last_seen.is_some());
     assert_eq!(meta.cwd.as_deref(), Some(cwd.as_str()));
     assert_eq!(
@@ -126,25 +98,15 @@ fn register_with_only_a_token_file_and_a_launch_flag_writes_meta() {
 #[test]
 fn duplicate_register_keeps_token_and_inbox() {
     let root = setup();
-    cmd_register(&root, "alpha", "sb", None, None, Vec::new(), None, None).unwrap();
-    cmd_register(&root, "beta", "sb", None, None, Vec::new(), None, None).unwrap();
+    cmd_register(&root, "alpha", None, Vec::new(), None, None).unwrap();
+    cmd_register(&root, "beta", None, Vec::new(), None, None).unwrap();
     cmd_send(&root, Some("beta"), "alpha", "keep my mail", None).unwrap();
     let dir = seat::seat_dir(&root, "alpha");
     let token_before = std::fs::read_to_string(seat::token_path(&dir)).unwrap();
     let inbox_before = msg::list_msg_dir(&dir.join("inbox")).unwrap();
 
     // Duplicate register succeeds and touches nothing.
-    cmd_register(
-        &root,
-        "alpha",
-        "other-harness",
-        None,
-        None,
-        Vec::new(),
-        None,
-        None,
-    )
-    .unwrap();
+    cmd_register(&root, "alpha", None, Vec::new(), None, None).unwrap();
 
     assert_eq!(
         std::fs::read_to_string(seat::token_path(&dir)).unwrap(),
@@ -156,19 +118,17 @@ fn duplicate_register_keeps_token_and_inbox() {
         inbox_before,
         "inbox kept"
     );
-    let meta = seat::read_meta(&dir).unwrap();
-    assert_eq!(meta.harness, "sb", "meta kept");
 }
 
 #[test]
 fn register_refuses_bad_names() {
     let root = setup();
     assert!(matches!(
-        cmd_register(&root, "../evil", "sb", None, None, Vec::new(), None, None),
+        cmd_register(&root, "../evil", None, Vec::new(), None, None),
         Err(SeatError::BadName(_))
     ));
     assert!(matches!(
-        cmd_register(&root, "a b", "sb", None, None, Vec::new(), None, None),
+        cmd_register(&root, "a b", None, Vec::new(), None, None),
         Err(SeatError::BadName(_))
     ));
 }
@@ -176,8 +136,8 @@ fn register_refuses_bad_names() {
 #[test]
 fn send_requires_both_seats_and_updates_last_seen() {
     let root = setup();
-    cmd_register(&root, "alpha", "sb", None, None, Vec::new(), None, None).unwrap();
-    cmd_register(&root, "beta", "sb", None, None, Vec::new(), None, None).unwrap();
+    cmd_register(&root, "alpha", None, Vec::new(), None, None).unwrap();
+    cmd_register(&root, "beta", None, Vec::new(), None, None).unwrap();
 
     assert!(matches!(
         cmd_send(&root, Some("ghost"), "beta", "hi", None),
@@ -198,7 +158,7 @@ fn send_requires_both_seats_and_updates_last_seen() {
 #[test]
 fn reset_removes_the_board() {
     let root = setup();
-    cmd_register(&root, "alpha", "sb", None, None, Vec::new(), None, None).unwrap();
+    cmd_register(&root, "alpha", None, Vec::new(), None, None).unwrap();
     cmd_reset(&root).unwrap();
     assert!(!root.exists());
 }
@@ -210,8 +170,6 @@ fn register_stores_launch_fields_new_seat() {
     cmd_register(
         &root,
         "runner",
-        "sb",
-        None,
         Some(cwd.clone()),
         vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
         None,
@@ -231,7 +189,7 @@ fn register_stores_launch_fields_new_seat() {
         )
     );
     // A mail-only seat stores neither field.
-    cmd_register(&root, "mailbox", "sb", None, None, Vec::new(), None, None).unwrap();
+    cmd_register(&root, "mailbox", None, Vec::new(), None, None).unwrap();
     let meta = seat::read_meta(&seat::seat_dir(&root, "mailbox")).unwrap();
     assert_eq!(meta.cwd, None);
     assert_eq!(meta.cmd, None);
@@ -250,8 +208,6 @@ fn relative_or_empty_cwd_writes_nothing() {
             cmd_register(
                 &root,
                 "new",
-                "sb",
-                None,
                 Some(bad.to_string()),
                 vec!["/bin/sleep".into(), "1".into()],
                 None,
@@ -270,8 +226,6 @@ fn relative_or_empty_cwd_writes_nothing() {
     cmd_register(
         &root,
         "alpha",
-        "sb",
-        None,
         Some(cwd.clone()),
         vec!["/bin/sleep".into(), "30".into()],
         None,
@@ -285,8 +239,6 @@ fn relative_or_empty_cwd_writes_nothing() {
         cmd_register(
             &root,
             "alpha",
-            "sb",
-            None,
             Some("relative/path".to_string()),
             vec!["/bin/sleep".into(), "9".into()],
             None,
@@ -315,15 +267,13 @@ fn duplicate_register_keeps_token_mail_and_omitted_launch() {
     cmd_register(
         &root,
         "run",
-        "sb",
-        None,
         Some(cwd.clone()),
         vec!["/bin/sleep".into(), "30".into()],
         None,
         None,
     )
     .unwrap();
-    cmd_register(&root, "box", "sb", None, None, Vec::new(), None, None).unwrap();
+    cmd_register(&root, "box", None, Vec::new(), None, None).unwrap();
     cmd_send(&root, Some("run"), "box", "kept", None).unwrap();
     let dir = seat::seat_dir(&root, "box");
     let token_before = std::fs::read(seat::token_path(&dir)).unwrap();
@@ -332,8 +282,6 @@ fn duplicate_register_keeps_token_mail_and_omitted_launch() {
     cmd_register(
         &root,
         "box",
-        "sb",
-        None,
         Some(cwd.clone()),
         vec!["/bin/sleep".into(), "5".into()],
         None,
@@ -362,15 +310,13 @@ fn duplicate_register_keeps_token_mail_and_omitted_launch() {
     cmd_register(
         &root,
         "box",
-        "sb",
-        None,
         None,
         vec!["/bin/sleep".into(), "9".into()],
         None,
         None,
     )
     .unwrap();
-    cmd_register(&root, "box", "sb", None, None, Vec::new(), None, None).unwrap();
+    cmd_register(&root, "box", None, Vec::new(), None, None).unwrap();
     let meta = seat::read_meta(&dir).unwrap();
     assert_eq!(
         meta.cwd.as_deref(),
@@ -396,8 +342,6 @@ fn reregister_changes_only_passed_launch_fields() {
     cmd_register(
         &root,
         "alpha",
-        "sb",
-        None,
         Some(cwd.clone()),
         vec!["/bin/sleep".into(), "5".into()],
         None,
@@ -407,7 +351,7 @@ fn reregister_changes_only_passed_launch_fields() {
     let dir = seat::seat_dir(&root, "alpha");
 
     // Zero words after `--` is an omission, not a clear.
-    cmd_register(&root, "alpha", "sb", None, None, Vec::new(), None, None).unwrap();
+    cmd_register(&root, "alpha", None, Vec::new(), None, None).unwrap();
     let meta = seat::read_meta(&dir).unwrap();
     assert_eq!(
         meta.cmd.as_deref(),
@@ -418,8 +362,6 @@ fn reregister_changes_only_passed_launch_fields() {
     cmd_register(
         &root,
         "alpha",
-        "sb",
-        None,
         None,
         vec!["/bin/sleep".into(), "9".into()],
         None,
@@ -436,17 +378,7 @@ fn reregister_changes_only_passed_launch_fields() {
     // Only the directory passed: the command stays.
     let other = root.join("elsewhere").display().to_string();
     std::fs::create_dir_all(&other).unwrap();
-    cmd_register(
-        &root,
-        "alpha",
-        "sb",
-        None,
-        Some(other.clone()),
-        Vec::new(),
-        None,
-        None,
-    )
-    .unwrap();
+    cmd_register(&root, "alpha", Some(other.clone()), Vec::new(), None, None).unwrap();
     let meta = seat::read_meta(&dir).unwrap();
     assert_eq!(meta.cwd.as_deref(), Some(other.as_str()));
     assert_eq!(
@@ -462,7 +394,7 @@ fn reregister_changes_only_passed_launch_fields() {
 #[test]
 fn register_stores_keeps_and_updates_idle_after() {
     let root = setup();
-    cmd_register(&root, "alpha", "sb", None, None, Vec::new(), None, None).unwrap();
+    cmd_register(&root, "alpha", None, Vec::new(), None, None).unwrap();
     let dir = seat::seat_dir(&root, "alpha");
     assert_eq!(
         seat::read_meta(&dir).unwrap().idle_after,
@@ -473,17 +405,7 @@ fn register_stores_keeps_and_updates_idle_after() {
     assert!(!raw.contains("idle_after"), "{raw}");
 
     // A passed flag stores it; a later register that omits it keeps it.
-    cmd_register(
-        &root,
-        "alpha",
-        "sb",
-        None,
-        None,
-        Vec::new(),
-        Some("30m".into()),
-        None,
-    )
-    .unwrap();
+    cmd_register(&root, "alpha", None, Vec::new(), Some("30m".into()), None).unwrap();
     assert_eq!(
         seat::read_meta(&dir).unwrap().idle_after.as_deref(),
         Some("30m")
@@ -491,8 +413,6 @@ fn register_stores_keeps_and_updates_idle_after() {
     cmd_register(
         &root,
         "alpha",
-        "sb",
-        None,
         None,
         vec!["/bin/sleep".into(), "9".into()],
         None,
@@ -506,17 +426,7 @@ fn register_stores_keeps_and_updates_idle_after() {
     );
 
     // A passed flag updates it even when cwd and command are omitted.
-    cmd_register(
-        &root,
-        "alpha",
-        "sb",
-        None,
-        None,
-        Vec::new(),
-        Some("2h".into()),
-        None,
-    )
-    .unwrap();
+    cmd_register(&root, "alpha", None, Vec::new(), Some("2h".into()), None).unwrap();
     assert_eq!(
         seat::read_meta(&dir).unwrap().idle_after.as_deref(),
         Some("2h")
@@ -537,32 +447,14 @@ fn register_stores_keeps_and_updates_idle_after() {
     ] {
         assert!(
             matches!(
-                cmd_register(
-                    &root,
-                    "alpha",
-                    "sb",
-                    None,
-                    None,
-                    Vec::new(),
-                    Some(bad.into()),
-                    None
-                ),
+                cmd_register(&root, "alpha", None, Vec::new(), Some(bad.into()), None),
                 Err(SeatError::BadIdleAfter(_))
             ),
             "{bad} must be refused"
         );
         assert!(
             matches!(
-                cmd_register(
-                    &root,
-                    "fresh",
-                    "sb",
-                    None,
-                    None,
-                    Vec::new(),
-                    Some(bad.into()),
-                    None
-                ),
+                cmd_register(&root, "fresh", None, Vec::new(), Some(bad.into()), None),
                 Err(SeatError::BadIdleAfter(_))
             ),
             "{bad} refused for a new seat too"
@@ -613,8 +505,6 @@ fn first_register_pins_complete_meta_on_every_combination() {
         cmd_register(
             &root,
             &name,
-            "sb",
-            Some("glm".into()),
             pass_cwd.then(|| cwd.clone()),
             if pass_cmd { cmd.clone() } else { Vec::new() },
             pass_idle.then(|| "30m".to_string()),
@@ -625,8 +515,6 @@ fn first_register_pins_complete_meta_on_every_combination() {
         let meta = seat::read_meta(&dir).unwrap();
         assert!(meta.last_seen.is_some(), "{tag}: stamped at birth");
         let expected = seat::Meta {
-            harness: "sb".into(),
-            model: Some("glm".into()),
             last_seen: meta.last_seen.clone(),
             last_drained: None,
             cwd: pass_cwd.then(|| cwd.clone()),
@@ -649,8 +537,7 @@ fn first_register_pins_complete_meta_on_every_combination() {
 /// before the extraction and unchanged across it: every
 /// combination of passed launch fields against a fully expected
 /// record — kept values for the omitted fields, updates for the
-/// passed ones, the stored harness, model and last_seen
-/// untouched by the duplicate's own harness and model — and the
+/// passed ones, the stored last_seen untouched — and the
 /// raw bytes on disk exactly that record's serialization.
 #[test]
 fn duplicate_register_pins_the_complete_rewrite_on_every_combination() {
@@ -682,8 +569,6 @@ fn duplicate_register_pins_the_complete_rewrite_on_every_combination() {
         cmd_register(
             &root,
             &name,
-            "sb",
-            Some("glm".into()),
             Some(cwd0.clone()),
             cmd0.clone(),
             Some("30m".to_string()),
@@ -694,13 +579,11 @@ fn duplicate_register_pins_the_complete_rewrite_on_every_combination() {
         let meta0 = seat::read_meta(&dir).unwrap();
         let raw0 = std::fs::read_to_string(seat::meta_path(&dir)).unwrap();
 
-        // The duplicate: its harness and model are ignored; only
-        // the launch fields it passes change anything.
+        // The duplicate: only the launch fields it passes change
+        // anything.
         cmd_register(
             &root,
             &name,
-            "other-harness",
-            Some("other-model".into()),
             pass_cwd.then(|| cwd1.clone()),
             if pass_cmd { cmd1.clone() } else { Vec::new() },
             pass_idle.then(|| "2h".to_string()),
@@ -709,8 +592,6 @@ fn duplicate_register_pins_the_complete_rewrite_on_every_combination() {
         .unwrap();
         let meta1 = seat::read_meta(&dir).unwrap();
         let expected = seat::Meta {
-            harness: "sb".into(),
-            model: Some("glm".into()),
             last_seen: meta0.last_seen.clone(),
             last_drained: None,
             cwd: Some(if pass_cwd { cwd1.clone() } else { cwd0.clone() }),
@@ -737,7 +618,7 @@ fn duplicate_register_pins_the_complete_rewrite_on_every_combination() {
 fn identity_setup() -> std::path::PathBuf {
     let root = temp_board("verbs-identity");
     for name in ["alpha", "inbox", "opus-main", "bll-factory"] {
-        cmd_register(&root, name, "sb", None, None, Vec::new(), None, None).unwrap();
+        cmd_register(&root, name, None, Vec::new(), None, None).unwrap();
     }
     crate::testutil::write_bindings(
         &root,
@@ -870,7 +751,7 @@ fn unbound_omitted_from_is_refused_and_writes_nothing() {
 #[test]
 fn send_names_a_ghost_sender_and_an_unknown_destination_in_full() {
     let root = setup();
-    cmd_register(&root, "alpha", "sb", None, None, Vec::new(), None, None).unwrap();
+    cmd_register(&root, "alpha", None, Vec::new(), None, None).unwrap();
     assert_eq!(
         cmd_send(&root, Some("ghost"), "alpha", "hi", None)
             .unwrap_err()
@@ -891,7 +772,7 @@ fn send_names_a_ghost_sender_and_an_unknown_destination_in_full() {
 fn send_refuses_a_closed_mailbox_and_names_the_one_to_use() {
     let root = setup();
     for name in ["alpha", "beta"] {
-        cmd_register(&root, name, "sb", None, None, Vec::new(), None, None).unwrap();
+        cmd_register(&root, name, None, Vec::new(), None, None).unwrap();
     }
     let beta = seat::seat_dir(&root, "beta");
     std::fs::write(beta.join("closed"), "mail alpha\ninstead\n").unwrap();
@@ -914,7 +795,7 @@ fn send_refuses_a_closed_mailbox_and_names_the_one_to_use() {
 #[test]
 fn send_refuses_corrupt_or_missing_sender_meta_without_publishing() {
     let root = setup();
-    cmd_register(&root, "beta", "sb", None, None, Vec::new(), None, None).unwrap();
+    cmd_register(&root, "beta", None, Vec::new(), None, None).unwrap();
     let sender = seat::create(&root, "alpha").unwrap();
     msg::mint_token(&seat::token_path(&sender)).unwrap();
     assert!(seat::token_path(&sender).is_file());
@@ -975,8 +856,8 @@ fn registered_readonly_sender() -> Option<(std::path::PathBuf, String, DirModeGu
         return None;
     }
     let root = setup();
-    cmd_register(&root, "alpha", "sb", None, None, Vec::new(), None, None).unwrap();
-    cmd_register(&root, "beta", "sb", None, None, Vec::new(), None, None).unwrap();
+    cmd_register(&root, "alpha", None, Vec::new(), None, None).unwrap();
+    cmd_register(&root, "beta", None, Vec::new(), None, None).unwrap();
     let dir = seat::seat_dir(&root, "alpha");
     assert!(
         !seat::meta_lock_path(&dir).exists(),
@@ -1091,7 +972,7 @@ fn cmd_send_returns_ok_when_last_seen_update_fails_after_publish() {
 #[test]
 fn register_stores_keeps_and_updates_mail_limit() {
     let root = setup();
-    cmd_register(&root, "alpha", "sb", None, None, Vec::new(), None, None).unwrap();
+    cmd_register(&root, "alpha", None, Vec::new(), None, None).unwrap();
     let dir = seat::seat_dir(&root, "alpha");
     assert_eq!(
         seat::read_meta(&dir).unwrap().mail_limit,
@@ -1102,17 +983,7 @@ fn register_stores_keeps_and_updates_mail_limit() {
     assert!(!raw.contains("mail_limit"), "{raw}");
 
     // A passed flag stores it; a later register that omits it keeps it.
-    cmd_register(
-        &root,
-        "alpha",
-        "sb",
-        None,
-        None,
-        Vec::new(),
-        None,
-        Some("90m".into()),
-    )
-    .unwrap();
+    cmd_register(&root, "alpha", None, Vec::new(), None, Some("90m".into())).unwrap();
     assert_eq!(
         seat::read_meta(&dir).unwrap().mail_limit.as_deref(),
         Some("90m")
@@ -1120,8 +991,6 @@ fn register_stores_keeps_and_updates_mail_limit() {
     cmd_register(
         &root,
         "alpha",
-        "sb",
-        None,
         None,
         vec!["/bin/sleep".into(), "9".into()],
         None,
@@ -1137,17 +1006,7 @@ fn register_stores_keeps_and_updates_mail_limit() {
     assert_eq!(seat::read_meta(&dir).unwrap().idle_after, None);
 
     // A passed flag updates it even when cwd and command are omitted.
-    cmd_register(
-        &root,
-        "alpha",
-        "sb",
-        None,
-        None,
-        Vec::new(),
-        None,
-        Some("45m".into()),
-    )
-    .unwrap();
+    cmd_register(&root, "alpha", None, Vec::new(), None, Some("45m".into())).unwrap();
     assert_eq!(
         seat::read_meta(&dir).unwrap().mail_limit.as_deref(),
         Some("45m")
@@ -1159,32 +1018,14 @@ fn register_stores_keeps_and_updates_mail_limit() {
     for bad in ["30", "m", "1.5h", "10d", "9223372036854775808m"] {
         assert!(
             matches!(
-                cmd_register(
-                    &root,
-                    "alpha",
-                    "sb",
-                    None,
-                    None,
-                    Vec::new(),
-                    None,
-                    Some(bad.into())
-                ),
+                cmd_register(&root, "alpha", None, Vec::new(), None, Some(bad.into())),
                 Err(SeatError::BadMailLimit(_))
             ),
             "{bad} must be refused"
         );
         assert!(
             matches!(
-                cmd_register(
-                    &root,
-                    "fresh",
-                    "sb",
-                    None,
-                    None,
-                    Vec::new(),
-                    None,
-                    Some(bad.into())
-                ),
+                cmd_register(&root, "fresh", None, Vec::new(), None, Some(bad.into())),
                 Err(SeatError::BadMailLimit(_))
             ),
             "{bad} refused for a new seat too"
@@ -1214,8 +1055,8 @@ fn read_exits_nonzero_and_names_each_stuck_file_after_printing_the_rest() {
         return;
     }
     let root = setup();
-    cmd_register(&root, "alpha", "sb", None, None, Vec::new(), None, None).unwrap();
-    cmd_register(&root, "beta", "sb", None, None, Vec::new(), None, None).unwrap();
+    cmd_register(&root, "alpha", None, Vec::new(), None, None).unwrap();
+    cmd_register(&root, "beta", None, Vec::new(), None, None).unwrap();
     cmd_send(&root, Some("alpha"), "beta", "readable body", None).unwrap();
     cmd_send(&root, Some("alpha"), "beta", "stuck one", None).unwrap();
     cmd_send(&root, Some("alpha"), "beta", "stuck two", None).unwrap();

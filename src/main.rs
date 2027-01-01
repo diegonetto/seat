@@ -124,8 +124,10 @@ enum Command {
 struct RegisterArgs {
     #[arg(long)]
     seat: String,
+    /// Taken and not kept: what a seat runs on is docket's seat map's to say
     #[arg(long)]
-    harness: String,
+    harness: Option<String>,
+    /// As `--harness`
     #[arg(long)]
     model: Option<String>,
     /// Absolute working directory the seat's command runs in
@@ -160,16 +162,20 @@ fn env_session_id() -> Option<String> {
 fn dispatch(root: &Path, cmd: Command, session: Option<&str>) -> error::Result<()> {
     match cmd {
         Command::Init => verbs::cmd_init(root),
-        Command::Register(args) => verbs::cmd_register(
-            root,
-            &args.seat,
-            &args.harness,
-            args.model,
-            args.cwd,
-            args.cmd,
-            args.idle_after,
-            args.mail_limit,
-        ),
+        Command::Register(args) => {
+            verbs::cmd_register(
+                root,
+                &args.seat,
+                args.cwd,
+                args.cmd,
+                args.idle_after,
+                args.mail_limit,
+            )?;
+            if args.harness.is_some() || args.model.is_some() {
+                println!("--harness and --model are not kept: docket's seat map says them");
+            }
+            Ok(())
+        }
         Command::Send { from, to, body } => {
             let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
             let door = std::env::var(identity::SENDER_ENV).ok();
@@ -296,8 +302,8 @@ mod tests {
         use crate::testutil::temp_board;
         use crate::verbs;
         let root = temp_board("main-drain-done");
-        verbs::cmd_register(&root, "alpha", "sb", None, None, Vec::new(), None, None).unwrap();
-        verbs::cmd_register(&root, "beta", "sb", None, None, Vec::new(), None, None).unwrap();
+        verbs::cmd_register(&root, "alpha", None, Vec::new(), None, None).unwrap();
+        verbs::cmd_register(&root, "beta", None, Vec::new(), None, None).unwrap();
         verbs::cmd_send(&root, Some("alpha"), "beta", "wrong seat ack", None).unwrap();
         let mut out = Vec::new();
         drain::hold(&root, "beta", &mut out).unwrap();
