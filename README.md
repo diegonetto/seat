@@ -97,12 +97,13 @@ finished.
 `read --lease` receives exactly as `read` does, sets each staged
 file's mtime to the lease deadline (`now + 30 minutes`), prints the
 mail exactly as `read` prints it, and archives nothing. Order per
-file: staged, deadline set, printed, logged; a file whose deadline
+file: staged, deadline set, logged, printed; a file whose deadline
 cannot be set is not printed and the command fails naming it; a file
 whose print fails gets its old mtime back, is not leased, and the
 command fails with that error, so the next read prints it (mail
-printed before the failure stays leased). Each leased file appends one
-line to `dispatch.log` — `leased seat=<seat> id=<id>
+printed before the failure stays leased; `dispatch.log` gains a
+`lease-cleared` line). Each leased file appends one line before its
+print to `dispatch.log` — `leased seat=<seat> id=<id>
 until=<deadline> pid=<pid> ppid=<ppid> parent=<parent's name>`, so a
 lease left unsettled names the process that took it; a line that
 cannot be written never fails the read. A lease stamps

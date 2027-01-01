@@ -106,11 +106,20 @@ pub struct Pane {
 /// The liveness query: `list-panes -a -F` over every session.
 /// A pane with no `@seat` (a window this program did not open) yields
 /// an empty third field and is skipped. A dead server is not an error:
-/// nothing is running.
+/// nothing is running. Any other failed listing is one: it says nothing
+/// about what runs.
 pub fn panes(prog: &str) -> Result<Vec<Pane>> {
     let out = tmux(prog, &["list-panes", "-a", "-F", PANE_FMT])?;
     if !out.status.success() {
-        return Ok(Vec::new());
+        let said = String::from_utf8_lossy(&out.stderr);
+        if said.contains("no server running") || said.contains("error connecting to") {
+            return Ok(Vec::new());
+        }
+        return Err(SeatError::Tmux(tmux_failure_line(
+            prog,
+            &["list-panes", "-a"],
+            &out.stderr,
+        )));
     }
     let mut found = Vec::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
@@ -298,7 +307,9 @@ pub fn cmd_up(root: &Path, names: &[String]) -> Result<()> {
 /// pane a later `up` started, and both go. No names stops every
 /// registered seat. Prints no message body and reads nothing: unread
 /// mail waits for a later `read`. A registered seat that is already
-/// stopped is success.
+/// stopped is success, one whose pane goes away meanwhile too. A pane
+/// that cannot be killed stops none of the others; the command then
+/// fails with its error.
 pub fn cmd_down(root: &Path, names: &[String]) -> Result<()> {
     board::ensure_board(root)?;
     let registered = verbs::sorted_seat_names(root)?;
@@ -320,13 +331,19 @@ pub fn cmd_down(root: &Path, names: &[String]) -> Result<()> {
     }
     // One listing, then each of the targets' panes dies once.
     let prog = tmux_prog();
+    let mut failed = None;
     for pane in panes(&prog)?
         .into_iter()
         .filter(|p| p.session == SESSION && targets.contains(p.seat.as_str()))
     {
-        tmux_ok(&prog, &["kill-pane", "-t", &pane.id])?;
+        if let Err(e) = tmux_ok(&prog, &["kill-pane", "-t", &pane.id]) {
+            let gone = panes(&prog).is_ok_and(|now| now.iter().all(|p| p.id != pane.id));
+            if !gone {
+                failed.get_or_insert(e);
+            }
+        }
     }
-    Ok(())
+    failed.map_or(Ok(()), Err)
 }
 
 /// Kill one of this seat's own panes in the `swarm` session (a seat

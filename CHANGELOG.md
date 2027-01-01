@@ -14,6 +14,11 @@ Notable changes to this crate. Versions follow semantic versioning.
 
 ### Fixed
 
+- A message that `seat read` refused is named even when the print of the
+  next one fails, and a `read --lease` killed in its print leaves its
+  `leased` line.
+- `seat down` stops every seat it can: a pane that went away by itself
+  is no error, and a failed listing no longer reads as "nothing runs".
 - A message of Diego's that waits on a long turn no longer sends him a
   mail of ids from `sb-watch`: hq shows him that the seat works.
 

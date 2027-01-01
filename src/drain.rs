@@ -111,12 +111,24 @@ pub fn drain(root: &Path, seat_name: &str, out: &mut dyn Write) -> Result<()> {
     let received = receive(root, seat_name)?;
 
     for d in &received.directs {
-        write_direct(d, out)?;
+        if let Err(e) = write_direct(d, out) {
+            return Err(unprinted(seat_name, &received, e.into()));
+        }
     }
 
     commit(root, seat_name, &received)?;
 
     report_failures(seat_name, &received)
+}
+
+/// The error of a print that failed, after the mail `receive` refused
+/// in the same call is named on stderr: that mail is in `quarantine/`
+/// by now, and no later read says its name.
+fn unprinted(seat_name: &str, received: &Received, print: SeatError) -> SeatError {
+    if let Err(refused) = report_failures(seat_name, received) {
+        eprintln!("read: {refused}");
+    }
+    print
 }
 
 /// Print one delivered message the way `drain` and `hold` do: mail
@@ -178,15 +190,15 @@ fn report_failures(seat_name: &str, received: &Received) -> Result<()> {
 /// prints it (redelivery line included), and commit nothing — the
 /// mail stays in `draining/` until the bot that leased it names its ids
 /// done (`done`) or the deadline passes. Order per file: staged,
-/// deadline set, printed, logged; a file whose deadline cannot be set
+/// deadline set, logged, printed; a file whose deadline cannot be set
 /// is not printed and the command fails naming it. A file whose print
 /// fails gets its old mtime back — the reader never got it, so it is
 /// not leased and the next read prints it — and the command fails
-/// with that error, logging no lease for it and stamping nothing;
+/// with that error, logging `lease-cleared` and stamping nothing;
 /// files printed before it stay leased. Each file leased appends one
-/// `leased` line to `dispatch.log` after its print succeeds
-/// (`lease_trace`: who took it); a line that cannot be written never
-/// fails the lease. Mail leased by an earlier
+/// `leased` line to `dispatch.log` before its print, so that a reader
+/// killed in the print is named too (`lease_trace`: who took it); a
+/// line that cannot be written never fails the lease. Mail leased by an earlier
 /// lease is left alone by `receive` and printed by nobody. A lease
 /// stamps `last_drained` on every call that prints without error —
 /// after printing, including a call that printed nothing: a reader
@@ -215,6 +227,13 @@ pub fn hold(root: &Path, seat_name: &str, out: &mut dyn Write) -> Result<()> {
             .and_then(|m| m.modified())
             .map_err(cannot_set)?;
         set_mtime(&staged, deadline).map_err(cannot_set)?;
+        // Before the print: a reader killed in it leaves its name.
+        dstate::log_line(
+            root,
+            "leased",
+            seat_name,
+            &lease_trace(&d.header.id, deadline),
+        );
         if let Err(e) = write_direct(d, out) {
             // The reader never got it: clear the deadline so the next
             // read prints it.
@@ -224,14 +243,14 @@ pub fn hold(root: &Path, seat_name: &str, out: &mut dyn Write) -> Result<()> {
                     staged.display()
                 ))
             })?;
-            return Err(e.into());
+            dstate::log_line(
+                root,
+                "lease-cleared",
+                seat_name,
+                &format!("id={}", d.header.id),
+            );
+            return Err(unprinted(seat_name, &received, e.into()));
         }
-        dstate::log_line(
-            root,
-            "leased",
-            seat_name,
-            &lease_trace(&d.header.id, deadline),
-        );
     }
 
     // The hold itself is a read: stamp the reader alive (as `commit`
@@ -1238,8 +1257,8 @@ mod tests {
 
     /// A `--lease` whose print fails hands the reader nothing, so it
     /// leases nothing: the error comes back, the staged file gets its
-    /// old mtime back, no `leased` line is written, `last_drained` is
-    /// not stamped — and the next `--lease` prints the message, under
+    /// old mtime back, a `lease-cleared` line follows the `leased` one,
+    /// `last_drained` is not stamped — and the next `--lease` prints the message, under
     /// the redelivery line (it was already in `draining/`).
     #[test]
     fn hold_print_failure_leaves_the_message_readable() {
@@ -1257,7 +1276,10 @@ mod tests {
         let staged = msg::list_msg_dir(&dir.join("draining")).unwrap();
         assert_eq!(staged.len(), 1);
         assert!(!leased(&staged[0]), "the deadline was cleared");
-        assert!(leased_lines(&root).is_empty(), "no lease is logged");
+        assert_eq!(leased_lines(&root).len(), 1, "who tried is named");
+        let log = std::fs::read_to_string(root.join("dispatch.log")).unwrap();
+        let cleared = format!("lease-cleared seat=beta id={}", id_of(&staged[0]));
+        assert!(log.contains(&cleared), "{log}");
         assert!(seat::read_meta(&dir).unwrap().last_drained.is_none());
 
         let (r2, text) = hold_str(&root, "beta");
@@ -1303,7 +1325,11 @@ mod tests {
         assert!(leased(&one), "the printed message stays leased");
         assert!(!leased(&two), "the failed print is not leased");
         let lines = leased_lines(&root);
-        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(
+            lines.len(),
+            2,
+            "both are named, the second then cleared: {lines:?}"
+        );
         assert!(
             lines[0].starts_with(&format!("leased seat=beta id={one_id} ")),
             "{lines:?}"
@@ -1322,23 +1348,29 @@ mod tests {
         );
     }
 
-    /// The `leased` line follows a print that succeeded: a failed print
-    /// logs nothing, and a successful lease (here another seat's mail)
-    /// still logs its one line and leaves the file leased. A log that
+    /// The `leased` line stands before the print, so that a reader killed
+    /// in it is named; a print that fails adds `lease-cleared`, and a
+    /// successful lease (here another seat's mail) only its one line. A log that
     /// cannot be written is `an_unwritable_log_does_not_fail_the_lease`.
     #[test]
-    fn hold_logs_the_lease_only_after_the_print() {
+    fn hold_logs_the_lease_before_the_print() {
         let root = setup();
         verbs::cmd_send(&root, Some("alpha"), "beta", "first", None).unwrap();
-        let mut out = BrokenOut {
-            took: Vec::new(),
-            refuse: |_| true,
-        };
+        /// Reads the log when the print reaches it, then fails.
+        struct Looks<'a>(&'a Path, usize);
+        impl Write for Looks<'_> {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                self.1 = leased_lines(self.0).len();
+                Err(std::io::Error::other("the reader went away"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut out = Looks(&root, 0);
         assert!(hold(&root, "beta", &mut out).is_err());
-        assert!(
-            leased_lines(&root).is_empty(),
-            "a failed print logs nothing"
-        );
+        assert_eq!(out.1, 1, "the line stands while it prints");
+        std::fs::remove_file(root.join("dispatch.log")).unwrap();
 
         verbs::cmd_send(&root, Some("beta"), "alpha", "second", None).unwrap();
         let (r, text) = hold_str(&root, "alpha");
