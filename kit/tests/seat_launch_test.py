@@ -452,6 +452,21 @@ class MadeLaunchTest(MapCase):
         self.launch()
         self.assertEqual(self.kept()["env"]["WINDOW"], "400")
 
+    def test_one_start_takes_its_chat_along(self):
+        self.store([])
+        self.row()
+        once = self.runtime / "resume-once.json"
+        once.write_text(json.dumps({"argv": ["--resume", "a b"], "at": time.time()}))
+        words, text = self.launch()
+        self.assertEqual(words[-2:], ["--resume", "a b"])
+        self.assertIn("goes on in its own chat", " ".join(text.split()))
+        self.assertNotIn("--resume", self.kept()["argv"])
+        self.assertNotIn("--resume", self.launch()[0], "one start only")
+        for old in (json.dumps({"argv": ["--resume", "x"], "at": time.time() - 700}), "{torn", "[]"):
+            with self.subTest(old):
+                once.write_text(old)
+                self.assertNotIn("--resume", self.launch()[0])
+
     def test_an_account_the_file_does_not_name_never_opens_on_another_login(self):
         for over in ({"account": "three"}, {"account": "gpt"}, {"account": None}):
             with self.subTest(over):

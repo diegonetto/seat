@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""seat-move SEAT [--harness H] [--account A] [--model M] [--effort E] [--now] [--go]: move one seat, every record with it.
+
+What is left out stays as the seat map has it; with nothing given the seat is started again in its own chat. Without
+--go it only says what it would do. The map's row is the one record written: the launch is made from it at the start
+(seat-sit, launches.json), and harness.json is that launch's record.
+
+Claude to claude keeps its chat on any account (`resume-once.json`, read by one start and gone); every other change
+opens a new chat, after the old one's words were saved to the seat's runtime folder, and the new chat gets a first mail.
+It refuses, with nothing changed, what launches.json does not hold (an account it does not name is never used), a
+model its account `refuses`, and a seat in the middle of a turn unless --now. When the seat does not come up as the row
+says, the old row comes back and the seat is started as it was.
+
+launches.json, per account: `refuses` {part of a model's name: why}; `proof` {NAME: text or null}, what the agent's own
+environment must say when it runs on that account.
+"""
+import argparse
+import datetime
+import importlib.util
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
+SPEC = importlib.util.spec_from_file_location("seat_role", KIT / "seat-role.py")
+ROLE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(ROLE)
+FIELDS = ("harness", "account", "model", "effort")
+WAIT_S = float(os.environ.get("SEAT_MOVE_WAIT", "90"))
+
+
+class Refused(Exception):
+    pass
+
+
+def run(*argv, timeout=60):
+    return subprocess.run(argv, text=True, capture_output=True, timeout=timeout)
+
+
+def map_file():
+    home = os.environ.get("DOCKET_HOME") or str(Path.home() / ".local/share/docket")
+    return Path(home) / "seats.json"
+
+
+def write_row(seat, row):
+    """The seat's row in docket's map, the whole file by rename, every other word of it as it was read."""
+    path = map_file()
+    doc = json.loads(path.read_text())
+    doc["seats"][seat] = row
+    ROLE.atomic_write(path, doc)
+
+
+def meter(account):
+    """The account's limits in words, or why there are none. A spent one is said with the time it returns."""
+    try:
+        done = run("dkt", "quota", "status", "--all", "--json", timeout=40)
+        found = [r for r in json.loads(done.stdout)["rows"] if r.get("account") == account]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+        found = []
+    if not found:
+        return f"{account}: its limits could not be read"
+    words = []
+    for window in found[0].get("windows") or []:
+        left = window.get("left_pct")
+        if isinstance(left, (int, float)):
+            back = str(window.get("reset") or "")[:16].replace("T", " ")
+            spent = f", SPENT, back {back} UTC" if left <= 0 and back else ""
+            words.append(f"{window.get('label')} {left:.0f}% left{spent}")
+    return f"{account}: " + (", ".join(words) or "no limits in the reading")
+
+
+class Move:
+    def __init__(self, seat, over):
+        self.wake = ROLE.Wake(seat)
+        self.seat, self.old = seat, dict(self.wake.record)
+        self.new = {**self.old, **over}
+        self.runtime = self.wake.runtime
+        self.harness = ROLE.read_json(self.wake.harness_path)
+        self.plans = ROLE.launches(self.runtime.parent)
+        self.keeps = self.old["harness"] == self.new["harness"] == "claude"
+        self.saved = None
+
+    def check(self):
+        if self.new["harness"] != self.old["harness"] and (
+                self.new["account"] == self.old["account"] or self.new["model"] == self.old["model"]):
+            raise Refused(f"{self.new['harness']} needs an account and a model of its own: say both")
+        made, why = ROLE.made_launch(self.seat, self.new, self.harness, self.plans)
+        if made is None:
+            raise Refused(why or f"launches.json does not say how {self.new['harness']} is started")
+        for part, reason in (self.plan(self.new).get("refuses") or {}).items():
+            if part in self.new["model"]:
+                raise Refused(f"{self.new['account']} does not serve {self.new['model']}: {reason}")
+
+    def plan(self, row):
+        return (self.plans.get("accounts") or {}).get(row["account"]) or {}
+
+    def chat(self):
+        """The hub's record of the seat's linked chat, live or asleep; None when none is linked. Not read is an error."""
+        link = self.wake.read_map()["seats"].get(self.seat) or {}
+        found = ROLE.URL.fullmatch(str(link.get("url")))
+        if not found:
+            return None
+        deadline = time.monotonic() + 20
+        self.wake.connect_hub(deadline)
+        session = self.wake.hub("/sessions/" + found.group(1), deadline).get("session")
+        return session if isinstance(session, dict) else None
+
+    def resume(self, session):
+        """The words that start claude again in this chat, or None."""
+        native = ((session or {}).get("metadata") or {}).get("claudeSessionId")
+        return ["--resume", native, "--existing-session-id", session["id"]] if native else None
+
+    def down(self):
+        try:
+            return self.wake.swarm_confirms_down()
+        except ROLE.Result:
+            return False
+
+    def start(self, resume=None):
+        """Stop the pane and start it from the map. None once its chat is linked, else why not."""
+        once = self.runtime / "resume-once.json"
+        if resume:
+            ROLE.atomic_write(once, {"argv": resume, "at": time.time()})
+        else:
+            once.unlink(missing_ok=True)
+        (self.runtime / "starts.json").unlink(missing_ok=True)  # seat-supervise holds a seat that restarts by itself
+        done = run("seat", "down", self.seat)
+        if done.returncode:
+            return "the old pane could not be stopped"
+        until = time.monotonic() + 10
+        while not self.down():
+            if time.monotonic() > until:
+                return "the old pane did not go away"
+            time.sleep(0.5)
+        self.wake = ROLE.Wake(self.seat)
+        self.wake.harness = ROLE.made_launch(self.seat, self.wake.record, self.harness, self.plans)[0] or self.harness
+        try:
+            self.wake.start_down(True, time.monotonic() + 45)
+        except ROLE.Result as result:
+            return None if result.value["status"] == "awake" else result.value.get("reason", "it did not come up")
+        return "it did not come up"
+
+    def trusted(self, target):
+        """Say yes when claude asks whether to trust the seat's own folder: a login that never saw it asks, and waits."""
+        try:
+            shown = self.wake.tmux(target, "capture-pane", "-p", "-t", target["pane"])
+            if "Trust this folder?" in shown and "❯ No, exit" in shown:
+                self.wake.tmux(target, "send-keys", "-t", target["pane"], "Down", "Enter")
+                say("its login had not seen the folder before: it trusts it now")
+        except ROLE.Result:
+            pass
+
+    def proof(self, row):
+        """Why the running seat is not what `row` says, or None. The agent's own words decide, never the map's."""
+        plan, target = self.plan(row), ROLE.read_json(self.runtime / "wake-target.json")
+        flavor = "claude" if row["harness"] == "glm" else row["harness"]
+        until, why = time.monotonic() + WAIT_S, "its process was not found"
+        while time.monotonic() < until:
+            self.trusted(target)
+            try:
+                pid, session = ROLE._agent_pid(target["pane_pid"]), self.chat()
+                env = Path(f"/proc/{pid}/environ").read_bytes().decode("utf-8", "replace").split("\0") if pid else []
+            except (ROLE.Result, OSError) as error:  # asked again until the time is up
+                pid, why = None, f"it could not be looked at ({error!r})"
+            if pid and session and session.get("active") is True:
+                env = dict(words.split("=", 1) for words in env if "=" in words)
+                wrong = [name for name, text in (plan.get("proof") or {}).items() if env.get(name) != text]
+                if wrong:
+                    return f"it does not run on {row['account']}: {', '.join(wrong)} says otherwise"
+                found = (session.get("metadata") or {}).get("flavor")
+                if found != flavor:
+                    return f"it runs on {found}, not {row['harness']}"
+                if session.get("model") == row["model"]:
+                    return None
+                why = f"its chat says {session.get('model')}, not {row['model']}"
+            time.sleep(2)
+        return why
+
+    def save(self, stamp):
+        """The old chat's words on a page of the seat's own, before its link goes; read from the hub's store, so also
+        for a seat asleep."""
+        if self.seat not in self.wake.read_map()["seats"]:
+            say("no chat is linked to the seat: nothing to save")
+            return
+        page = self.runtime / f"chat-before-{stamp}.md"
+        done = run(str(KIT / "seat-chat-export"), self.seat, str(page), timeout=120)
+        if done.returncode:
+            raise Refused("the old chat could not be saved: " + done.stderr.strip()[-200:])
+        self.saved = page if page.exists() else None
+        say(f"saved: {done.stdout.strip()}")
+
+    def go(self, mover, now):
+        self.wake.memory_guard()
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        if not self.keeps:
+            self.save(stamp)
+        session = self.chat()
+        back = self.resume(session) if self.old["harness"] == "claude" else None
+        if self.keeps and not back:
+            raise Refused("its chat cannot be kept: the hub does not name it. Wake the seat first")
+        if busy(session) and not now:
+            raise Refused(BUSY)
+        if self.new["harness"] == "codex":
+            trust(self.new.get("cwd") or self.harness["cwd"])
+        shutil.copy2(map_file(), map_file().with_name(f"seats.json.bak-{stamp}-{self.seat}"))
+        kept = self.wake.harness_path.read_bytes()
+        # From here to the end the seat is between two launches: who asked may go, the move goes on.
+        for name in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+            signal.signal(name, signal.SIG_IGN)
+        if self.new != self.old:
+            write_row(self.seat, self.new)
+            try:
+                ROLE.seat_map()  # docket's own word on the row, while the old pane still runs
+            except ROLE.Result as result:
+                write_row(self.seat, self.old)
+                raise Refused(result.value["reason"]) from None
+        try:
+            why = self.start(back if self.keeps else None) or self.proof(self.new)
+        except Exception as error:  # whatever it was, the seat goes back
+            why = error.value.get("reason") if isinstance(error, ROLE.Result) else repr(error)
+        if why:
+            return self.undo(why, kept, back, mover)
+        if not self.keeps:
+            self.greet(self.new, mover)
+        self.tell(f"{self.seat} was moved: {line(self.old)} -> {line(self.new)}; its chat "
+                  + ("is the same." if self.keeps else "is new" + self.where() + "."), mover)
+        say("moved: " + line(self.new))
+        for path in {Path(self.new.get("cwd") or self.harness["cwd"]) / name for name in ("AGENTS.md", "CLAUDE.md")}:
+            stale(path, [str(self.old[f]) for f in ("model", "account") if self.old.get(f) != self.new.get(f)])
+        return 0
+
+    def undo(self, why, kept, back, mover):
+        """The old row and the old launch again, in the old chat where it can be; never more than what happened is said."""
+        say(f"NOT MOVED: {why}. Putting the old one back.")
+        try:
+            write_row(self.seat, self.old)
+            self.wake.harness_path.write_bytes(kept)
+            failed = self.start(back)
+        except Exception as error:
+            failed = error.value.get("reason") if isinstance(error, ROLE.Result) else repr(error)
+        if failed:
+            said = f"{self.seat} could not be moved ({why}), and the old one did not come up either: {failed}"
+        elif back:
+            said = f"{self.seat} was not moved ({why}); it runs as before, in its own chat"
+        else:
+            said = f"{self.seat} was not moved ({why}); it runs on {line(self.old)} again, in a new chat{self.where()}"
+            self.greet(self.old, mover)
+        say(said)
+        self.tell(said, mover)
+        return 1
+
+    def where(self):
+        return f"; the old one's words are in {self.saved}" if self.saved else ""
+
+    def greet(self, row, mover):
+        """The first mail of a new chat: what the seat runs on, and what to read."""
+        send(self.seat, mover, f"You run on {line(row)}; this chat is new. Read in this order: AGENTS.md of your folder, then "
+             "your HANDOFF.md if there is one" + (f", then the last part of your old chat: {self.saved}" if self.saved else "") + ".")
+
+    def tell(self, words, mover):
+        """One line to the seat that hears the board's alarms."""
+        path = Path(os.environ.get("SEAT_ROOT") or self.wake.state) / "alarm-seat"
+        watcher = path.read_text().strip() if path.is_file() else ""
+        if watcher and watcher not in (mover, self.seat):
+            send(watcher, mover, words)
+
+
+BUSY = "it is in the middle of a turn; ask again when it stands still, or say --now"
+
+
+def busy(session):
+    return bool(session and session.get("active") and (session.get("thinking") or session.get("activeTurnStartedAt")))
+
+
+def say(words):
+    """Printed where somebody still reads it: a closed pipe never ends a move."""
+    try:
+        print(words, flush=True)
+    except OSError:
+        pass
+
+
+def line(row):
+    return ", ".join(str(row.get(f) or "-") for f in FIELDS)
+
+
+def send(seat, mover, body):
+    done = run("seat", "send", *(["--from", mover] if mover else []), seat, body)
+    if done.returncode:
+        say(f"the mail to {seat} did not go out: {done.stderr.strip()[-200:]}")
+
+
+def trust(folder):
+    """Codex asks at its first start whether it may work in a folder; the answer stands in its config."""
+    path = Path.home() / ".codex/config.toml"
+    text = path.read_text() if path.exists() else ""
+    head = f'[projects."{folder}"]'
+    if head not in text:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as out:
+            out.write(f'\n{head}\ntrust_level = "trusted"\n')
+        say(f"codex trusts {folder}")
+
+
+def stale(path, words):
+    """The lines of a seat's own page that still name what it left: a person's to change."""
+    try:
+        rows = path.read_text().splitlines()
+    except OSError:
+        return
+    for number, row in enumerate(rows, 1):
+        if any(word in row for word in words):
+            say(f"still says it: {path}:{number}: {row.strip()[:140]}")
+
+
+def main(args):
+    parser = argparse.ArgumentParser(prog="seat-move", description="Move one seat, every record with it.")
+    parser.add_argument("seat")
+    for field in FIELDS:
+        parser.add_argument("--" + field)
+    parser.add_argument("--now", action="store_true", help="also in the middle of a turn")
+    parser.add_argument("--go", action="store_true", help="do it; without it, only say what would be done")
+    parser.add_argument("--from", dest="mover", help="the seat that moves it, for the mails")
+    asked = parser.parse_args(args)
+    over = {field: getattr(asked, field) for field in FIELDS if getattr(asked, field)}
+    try:
+        if os.environ.get("SEAT") == asked.seat:
+            raise Refused("a seat cannot move itself: its own stop would end the move. Ask another seat")
+        move = Move(asked.seat, over)
+        move.check()
+        session = move.chat()
+        print(f"{asked.seat} now: {line(move.old)}\n{asked.seat} then: {line(move.new)}")
+        print("its chat: " + ("stays" if move.keeps else "a new one; the old one's words are saved first"))
+        print(meter(move.new["account"]))
+        if busy(session) and not asked.now:
+            raise Refused(BUSY)
+        if not asked.go:
+            print("nothing was done: say --go")
+            return 0
+        with (move.wake.state / "role-wake.lock").open("a") as lock:
+            try:
+                ROLE.fcntl.flock(lock, ROLE.fcntl.LOCK_EX | ROLE.fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Refused("another seat is being started this moment") from None
+            return move.go(asked.mover, asked.now)
+    except Refused as refused:
+        print(f"refused: {refused}", file=sys.stderr)
+    except ROLE.Result as result:
+        print(f"refused: {result.value.get('reason')}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

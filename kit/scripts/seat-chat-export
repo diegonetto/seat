@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""seat-chat-export SEAT OUT: the seat's whole phone chat as one page of Markdown: every word the owner and the seat
+wrote, in order, in local time; tool output and helpers' talk left out. A chat without words writes nothing. Written 0600, by rename."""
+import json
+import os
+import sqlite3
+import sys
+import time
+from compression import zstd
+from pathlib import Path
+
+
+def said(doc):
+    """(who, text) of one stored message, or None when nobody's words are in it."""
+    body = doc.get("content")
+    if not isinstance(body, dict):
+        return None
+    if doc.get("role") == "user":
+        return "OWNER", body.get("text")
+    data = body.get("data") if isinstance(body.get("data"), dict) else {}
+    if data.get("isSidechain"):
+        return None
+    if data.get("type") == "message":
+        return "SEAT", data.get("message")
+    if data.get("type") == "assistant":
+        parts = (data.get("message") or {}).get("content") or []
+        return "SEAT", "\n\n".join(p["text"] for p in parts if isinstance(p, dict) and p.get("type") == "text")
+    return None
+
+
+def main(seat, out):
+    home = Path(os.environ.get("SEAT_ROLE_HOME", str(Path.home())))
+    links = json.loads((home / ".local/share/seat/hapi-sessions.json").read_text())["seats"]
+    session = links[seat]["url"].rsplit("/", 1)[-1]
+    store = sqlite3.connect(f"file:{home}/.hapi/hapi.db?mode=ro", uri=True)
+    rows = []
+    for raw, at in store.execute("SELECT content, created_at FROM messages WHERE session_id = ? ORDER BY seq", (session,)):
+        try:
+            words = said(json.loads(zstd.decompress(raw) if isinstance(raw, bytes) else raw))
+        except (ValueError, zstd.ZstdError):
+            continue
+        if words and isinstance(words[1], str) and words[1].strip():
+            stamp = time.strftime("%b %-d, %-I:%M %p", time.localtime(at / 1000))
+            rows.append(f"## {words[0]}, {stamp}\n\n{words[1].strip()}\n")
+    if not rows:
+        print("no words yet, nothing written")
+        return
+    page = f"# {seat}'s chat before it moved\n\nLines that begin [direct] are mail from other seats.\n\n" + "\n".join(rows)
+    new = Path(out + ".new")
+    new.touch(mode=0o600)
+    new.write_text(page)
+    new.replace(out)
+    print(f"{len(rows)} messages, {out}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        sys.exit("usage: seat-chat-export SEAT OUT")
+    main(*sys.argv[1:])

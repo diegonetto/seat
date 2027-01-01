@@ -10,6 +10,7 @@
 # The launch is made whole from the map's row (harness, account, model, effort) and launches.json beside the
 # runtime folders, and harness.json is the record of it; the seat's own words stand in its `own`. A seat whose
 # harness launches.json does not hold starts from harness.json, as follows.
+# `resume-once.json` in the runtime folder gives one start the words that keep its chat.
 # The model: when harness.json's argv states one and `dkt seats --json` names
 # another for the seat, the map's is launched and written back to harness.json.
 # When the map cannot be read, or names none, harness.json is used as it is.
@@ -42,7 +43,7 @@ fi
 printf '%s\n' "$$" >"$RUNTIME/pane.pid"
 
 mapfile -d '' -t LAUNCH < <(python3 - "$SEAT" "$RUNTIME" "$HARNESS" "$$" "${TMUX_PANE}" "${TMUX%%,*}" "$KIT/seat-role.py" <<'PY'
-import datetime, importlib.util, json, os, pathlib, re, sys
+import datetime, importlib.util, json, os, pathlib, re, sys, time
 seat, runtime, harness_path, pane_pid, pane, socket, role_path = sys.argv[1:]
 harness = json.loads(pathlib.Path(harness_path).read_text())
 
@@ -202,6 +203,18 @@ if role and not settled:
         argv = with_map_row(argv)
     except Exception as error:  # as above
         say(f"the map's model could not be put in ({error!r}); launching with harness.json as it is")
+# One start may take its chat along (seat-move writes the words): they are read once and never stand in harness.json.
+once = pathlib.Path(runtime) / "resume-once.json"
+try:
+    words = json.loads(once.read_text())
+    once.unlink()
+    if time.time() - words["at"] < 600 and all(isinstance(word, str) for word in words["argv"]):
+        argv = [*argv, *words["argv"]]
+        say("the seat goes on in its own chat")
+except FileNotFoundError:
+    pass
+except (OSError, ValueError, KeyError, TypeError) as error:
+    say(f"resume-once.json could not be used ({error!r}); this chat is new")
 out = sys.stdout.buffer
 out.write(str(len(env)).encode() + b"\0")
 for key, value in sorted(env.items()):

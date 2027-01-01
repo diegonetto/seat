@@ -524,6 +524,17 @@ behaviour from the agent-skills library. One line each:
   within 15 seconds, does not know the seat or names no model, and the pane
   says which. An `argv` that states no model is left alone. A running seat
   takes a new model at its next start.
+- `kit/scripts/seat-move SEAT [--harness H] [--account A] [--model M]
+  [--effort E] [--now] [--go]` — moves one seat, every record with it, or
+  with nothing given starts it again in its own chat. Without `--go` it
+  only says what it would do. Claude to claude keeps the chat on any
+  account; any other change opens a new one, after the old one's words were
+  saved (`seat-chat-export`). It refuses an account or a harness
+  `launches.json` does not hold, a model the account `refuses`, a seat in
+  the middle of a turn unless `--now`, and a seat moving itself. When the
+  seat does not come up as the map's row says (the process's own
+  environment against the account's `proof`, the hub's word for the model),
+  the old row comes back and the seat starts as it was.
 - `kit/scripts/seat-supervise` — holds a seat that is started over and
   over: when five or more starts came in the 30 minutes before this one
   (`starts.json` in the seat's runtime directory; a held start counts too),
