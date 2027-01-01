@@ -16,11 +16,12 @@
 //!   `--from` means X, and any other `--from` is refused with one line
 //!   naming both seats.
 //! - Anyone else (no session id, or an id bound to no seat: services,
-//!   bridges, an ad-hoc terminal) sends with an explicit `--from`
-//!   exactly as before. On `send`, an omitted `--from` means Diego:
-//!   the message goes out as `inbox` and may go only to a factory seat
-//!   (a seat present in hapi-sessions.json), because the Grok bots
-//!   trust `from=inbox` as verified hq mail.
+//!   bridges, an ad-hoc terminal) sends with an explicit `--from`; an
+//!   omitted one is refused. It used to mean `inbox`, and a script that
+//!   named no sender wrote in the owner's name.
+//! - `inbox` is the owner, as he writes in hq. On the command line only
+//!   hq's bridge sends as it: the process runs in the systemd unit
+//!   [`BRIDGE_UNIT`] ([`owner_only`]).
 //! - Only an unbound sender that has a session id writes the optional
 //!   `session` header field (covered by the HMAC; a bound session is
 //!   identified by its seat and writes none).
@@ -36,8 +37,26 @@ use std::path::Path;
 /// The bindings file name at the board root.
 pub const BINDINGS_FILE: &str = "hapi-sessions.json";
 
-/// The seat the omitted `--from` means on send: hq's Inbox bridge.
+/// The owner's own seat: what he writes in hq's Inbox goes out as it.
 pub const INBOX: &str = "inbox";
+
+/// The systemd user unit of hq's bridge, the one sender of his words.
+pub const BRIDGE_UNIT: &str = "seat-mail-bridge.service";
+
+/// Refuse `--from inbox` from any process but hq's bridge. `cgroup` is
+/// the caller's `/proc/self/cgroup`, read at the CLI edge; an unreadable
+/// one is empty and names no unit.
+pub fn owner_only(explicit_from: Option<&str>, cgroup: &str) -> Result<()> {
+    let bridge = cgroup
+        .lines()
+        .any(|line| line.split('/').any(|part| part == BRIDGE_UNIT));
+    if explicit_from == Some(INBOX) && !bridge {
+        return Err(SeatError::Identity(format!(
+            "only the owner writes as {INBOX}, through hq: send with --from and your own seat's name"
+        )));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Deserialize)]
 struct BindingsFile {
@@ -126,7 +145,6 @@ pub fn resolve_for_send(
     root: &Path,
     explicit_from: Option<&str>,
     env_session: Option<&str>,
-    to: &str,
 ) -> Result<Identity> {
     let bindings = Bindings::load(root);
     if let Some(bound) = env_session.and_then(|id| bindings.bound_seat(id)) {
@@ -134,15 +152,10 @@ pub fn resolve_for_send(
     } else {
         match explicit_from {
             Some(from) => Ok(unbound(from, env_session)),
-            None => {
-                if bindings.contains(to) {
-                    Ok(unbound(INBOX, env_session))
-                } else {
-                    Err(SeatError::Identity(format!(
-                        "no --from given: sending as {INBOX} is limited to factory seats (those in {BINDINGS_FILE}); '{to}' is not one"
-                    )))
-                }
-            }
+            None => Err(SeatError::Identity(
+                "no --from given and this is no seat's session: send with --from and your own seat's name"
+                    .to_string(),
+            )),
         }
     }
 }
@@ -263,7 +276,27 @@ mod tests {
         assert_eq!(bound_session(&root, "opus-main"), None);
     }
 
+    /// The unit counts as a whole path part: a unit whose name only
+    /// holds the bridge's, or a scope beside it, is not the bridge.
+    #[test]
+    fn only_hq_s_bridge_sends_as_the_owner() {
+        let slice = "0::/user.slice/user-1000.slice/user@1000.service/app.slice";
+        let bridge = format!("{slice}/{BRIDGE_UNIT}\n");
+        assert!(owner_only(Some(INBOX), &bridge).is_ok());
+        assert!(owner_only(Some(INBOX), &format!("{slice}/{BRIDGE_UNIT}/sub\n")).is_ok());
+        for other in [
+            String::new(),
+            format!("{slice}/later-1.service\n"),
+            format!("{slice}/not-{BRIDGE_UNIT}\n"),
+        ] {
+            let said = owner_only(Some(INBOX), &other).unwrap_err().to_string();
+            assert!(said.contains("only the owner writes as inbox"), "{said}");
+            assert!(owner_only(Some("alpha"), &other).is_ok());
+            assert!(owner_only(None, &other).is_ok());
+        }
+    }
+
     // The identity-rule cases themselves (bound as self, bound as
-    // another seat refused, unbound explicit, unbound omitted → inbox)
+    // another seat refused, unbound explicit, unbound omitted refused)
     // are covered end to end by the `cmd_send` tests in verbs_tests.rs.
 }

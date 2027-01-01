@@ -406,9 +406,11 @@ decided like this:
   line naming both seats.
 - Without a binding (services, bridges, an ad-hoc terminal), an explicit
   `--from` behaves exactly as `--from` always did.
-- An omitted `--from` on `send` means the message goes as `inbox`, and
-  only to a factory seat: a seat named in `hapi-sessions.json`. Any
-  other destination is refused.
+- Without a binding, an omitted `--from` on `send` is refused: a script
+  has to name the seat it speaks for.
+- `inbox` is the owner, as he writes in hq. On the command line only
+  hq's bridge sends as it, known by its systemd unit,
+  `seat-mail-bridge.service`; anyone else is refused.
 - An unbound sender that has a `HAPI_SESSION_ID` writes it as an
   optional `session` field in the message header, covered by the
   message HMAC like the other header fields: the MAC input is

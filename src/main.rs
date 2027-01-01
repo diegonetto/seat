@@ -48,7 +48,8 @@ enum Command {
     Register(RegisterArgs),
     /// Send a message from one seat to another. `--from` is fixed by
     /// the identity rule when omitted (a bound session sends as its
-    /// seat; otherwise the message goes as `inbox` to a factory seat).
+    /// seat; anyone else must name one). `inbox` is the owner's own:
+    /// only hq's bridge sends as it.
     Send {
         #[arg(long)]
         from: Option<String>,
@@ -158,6 +159,8 @@ fn dispatch(root: &Path, cmd: Command, session: Option<&str>) -> error::Result<(
             args.mail_limit,
         ),
         Command::Send { from, to, body } => {
+            let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+            identity::owner_only(from.as_deref(), &cgroup)?;
             verbs::cmd_send(root, from.as_deref(), &to, &body, session)
         }
         Command::Read { seat, lease, done } => {

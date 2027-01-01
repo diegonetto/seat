@@ -2,7 +2,7 @@
 //! register that keeps token, mail and omitted launch fields, the
 //! refused register that writes nothing, reset, and the
 //! identity-rule sends (a bound session sends as its seat; an
-//! unbound omitted `--from` sends as `inbox` to a factory seat).
+//! unbound omitted `--from` is refused).
 //! A sender token with no meta.json, or with corrupt meta, publishes
 //! nothing; a last-seen stamp that fails after a published message
 //! still returns Ok.
@@ -845,44 +845,23 @@ fn unbound_explicit_from_is_unchanged() {
     assert!(msg::verify_msg(messages.last().unwrap(), &token).unwrap());
 }
 
+/// It used to go out as `inbox`, the owner's own: a script that named
+/// no sender wrote in his name.
 #[test]
-fn unbound_omitted_from_sends_as_inbox_to_a_factory_seat() {
+fn unbound_omitted_from_is_refused_and_writes_nothing() {
     let root = identity_setup();
-    cmd_send(&root, None, "bll-factory", "hq mail", None).unwrap();
-    let p = one_inbox_message(&root, "bll-factory");
-    let (header, body) = msg::read_msg(&p).unwrap();
-    assert_eq!(header.from, "inbox");
-    assert_eq!(body, "hq mail");
-    assert_eq!(header.session, None);
-    let token = sender_token(&root, "inbox").unwrap();
-    assert!(msg::verify_msg(&p, &token).unwrap());
-    // last_seen was stamped on the acting seat (inbox).
-    let meta = seat::read_meta(&seat::seat_dir(&root, "inbox")).unwrap();
-    assert!(meta.last_seen.is_some());
-}
-
-#[test]
-fn unbound_omitted_from_to_a_non_factory_seat_is_refused() {
-    let root = identity_setup();
-    let err = cmd_send(&root, None, "alpha", "no diego here", None).unwrap_err();
-    assert!(matches!(err, SeatError::Identity(_)), "{err}");
-    assert!(err.to_string().contains("inbox"), "{err}");
-    assert!(err.to_string().contains("alpha"), "{err}");
-    assert!(
-        msg::list_msg_dir(&seat::seat_dir(&root, "alpha").join("inbox"))
+    for (to, session) in [
+        ("bll-factory", None),
+        ("bll-factory", Some("sid-adhoc")),
+        ("alpha", None),
+    ] {
+        let err = cmd_send(&root, None, to, "whose words", session).unwrap_err();
+        assert!(matches!(err, SeatError::Identity(_)), "{err}");
+        assert!(err.to_string().contains("no --from given"), "{err}");
+        assert!(msg::list_msg_dir(&seat::seat_dir(&root, to).join("inbox"))
             .unwrap()
-            .is_empty()
-    );
-
-    // An unbound session id fares the same, and writes nothing.
-    let err = cmd_send(&root, None, "alpha", "no diego here", Some("sid-adhoc")).unwrap_err();
-    assert!(matches!(err, SeatError::Identity(_)), "{err}");
-    // No bindings file at all: no seat is a factory seat.
-    let bare = temp_board("verbs-identity-bare");
-    for name in ["alpha", "inbox"] {
-        cmd_register(&bare, name, "sb", None, None, Vec::new(), None, None).unwrap();
+            .is_empty());
     }
-    assert!(cmd_send(&bare, None, "alpha", "no file", None).is_err());
 }
 
 /// The send error wordings, pinned in full: a sender whose token

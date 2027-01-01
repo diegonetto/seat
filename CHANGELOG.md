@@ -4,6 +4,13 @@ Notable changes to this crate. Versions follow semantic versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- Only the owner writes as the owner. `seat send` without `--from` from
+  a process that is no seat's session went out as `inbox`, his own
+  seat; it is refused now, and so is `--from inbox` from anything but
+  hq's bridge (`seat-mail-bridge.service`). A script names its seat.
+
 ### Fixed
 
 - A message of Diego's that waits on a long turn no longer sends him a

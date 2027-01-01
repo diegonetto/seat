@@ -143,8 +143,8 @@ pub fn sender_token(root: &Path, seat_name: &str) -> Result<String> {
 /// Send a direct message: MAC keyed by the *sender's* token, file lands
 /// in the destination seat's inbox. The sender is fixed by the identity
 /// rule (`--from` optional; see `crate::identity`): a bound session
-/// sends only as its seat, an unbound caller's omitted `--from` sends
-/// as `inbox` to a factory seat. `env_session` is the caller's
+/// sends only as its seat, an unbound caller's omitted `--from` is
+/// refused. `env_session` is the caller's
 /// `HAPI_SESSION_ID`, read at the CLI edge. This is the library half
 /// of the verb: the identity and token checks, the sender's meta.json,
 /// the write, the last-seen touch. Stdout stays quiet. Service callers
@@ -172,7 +172,7 @@ pub(crate) fn send_with(
     err: &mut dyn Write,
 ) -> Result<msg::Header> {
     board::ensure_board(root)?;
-    let who = identity::resolve_for_send(root, from, env_session, to)?;
+    let who = identity::resolve_for_send(root, from, env_session)?;
     let from = who.from.as_str();
     valid_name(from)?;
     valid_name(to)?;
