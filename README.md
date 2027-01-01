@@ -54,6 +54,7 @@ seat register --seat <name> --harness <h> [--model M] [--cwd ABS] [--idle-after 
 seat send [--from <from>] <to> <body>
 seat read --seat <name> [--lease | --done <ID>...]
 seat done <ID>...
+seat settle [--from <from>] <ID>...
 seat dispatch [--once]
 seat up [name...]
 seat down [name...]
@@ -109,6 +110,12 @@ lease left unsettled names the process that took it; a line that
 cannot be written never fails the read. A lease stamps
 `last_drained` on every call that prints without error — including
 one that printed nothing: a reader that only leases still reads.
+
+`seat settle <ID>...` is the sender's: a question a seat sent to the
+owner's `inbox` and that he answered in the seat's own chat goes from
+his unread mail to `archive/`, so hq counts it no more. Only the
+caller's own verified mail to `inbox` is moved; one he has read already
+is success.
 
 `seat done <ID>...` (and `read --seat X --done <ID>...`, the same
 command — the seat is still checked) archives each id's mail found

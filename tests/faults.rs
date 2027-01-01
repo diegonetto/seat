@@ -24,7 +24,7 @@ impl Board {
         fs::set_permissions(&prog, fs::Permissions::from_mode(0o755)).unwrap();
         Command::new(env!("CARGO_BIN_EXE_seat"))
             .arg("--root")
-            .arg(&self.0)
+            .arg(self.0.join("board"))
             .args(args)
             .env("SEAT_TMUX", prog)
             .env("SEAT_FAKE_STATE", self.0.join("tmux.state"))
@@ -47,7 +47,18 @@ impl Board {
     /// Two seats, each with a pane.
     fn up(&self) {
         for seat in ["alpha", "beta"] {
-            self.ok(&["register", seat, "--cwd", "/tmp", "--cmd", "/bin/sleep 30"]);
+            self.ok(&[
+                "register",
+                "--seat",
+                seat,
+                "--harness",
+                "x",
+                "--cwd",
+                "/tmp",
+                "--",
+                "/bin/sleep",
+                "30",
+            ]);
         }
         self.ok(&["up"]);
         assert_eq!(self.panes(), 2);
@@ -69,10 +80,10 @@ fn a_refused_message_is_named_when_the_print_of_another_fails() {
     ] {
         let board = Board::new(&format!("named-{}", lease.len()));
         for seat in ["alpha", "beta"] {
-            board.ok(&["register", seat]);
+            board.ok(&["register", "--seat", seat, "--harness", "x"]);
         }
         board.ok(&["send", "--from", "alpha", "beta", "a forged one"]);
-        let inbox = board.0.join("seats/beta/inbox");
+        let inbox = board.0.join("board/seats/beta/inbox");
         let forged = fs::read_dir(&inbox)
             .unwrap()
             .next()
@@ -146,4 +157,63 @@ fn a_listing_that_fails_is_an_error_and_a_dead_server_is_not() {
     ] {
         assert!(says(dead).status.success());
     }
+}
+
+/// He answered in the seat's chat: the seat takes its question off his unread mail, and only its own.
+#[test]
+fn a_seat_settles_its_own_question_and_nobody_elses() {
+    let board = Board::new("settle");
+    for seat in ["inbox", "alpha", "beta"] {
+        board.ok(&["register", "--seat", seat, "--harness", "x"]);
+    }
+    for seat in ["alpha", "beta"] {
+        board.ok(&["send", "--from", seat, "inbox", "Needs you: this one?"]);
+    }
+    let names = |stage: &str| -> Vec<PathBuf> {
+        let dir = board.0.join("board/seats/inbox").join(stage);
+        fs::read_dir(dir).map_or(Vec::new(), |d| d.map(|e| e.unwrap().path()).collect())
+    };
+    let of = |seat: &str| {
+        let word = format!("\"from\":\"{seat}\"");
+        let path = names("inbox")
+            .into_iter()
+            .find(|p| {
+                fs::read_to_string(p)
+                    .unwrap()
+                    .replace("\": \"", "\":\"")
+                    .contains(&word)
+            })
+            .unwrap();
+        path.file_stem()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .rsplit('-')
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    let (own, other) = (of("alpha"), of("beta"));
+    let out = board.run(
+        &["settle", "--from", "alpha", &other, "00000000", &own],
+        "",
+        Stdio::piped(),
+    );
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        said.contains(&format!("id {other} is no message of alpha's")),
+        "{said}"
+    );
+    assert!(
+        said.contains("id 00000000 is not in the owner's mail"),
+        "{said}"
+    );
+    assert!(names("archive")[0].to_str().unwrap().contains(&own));
+    assert_eq!((names("archive").len(), names("inbox").len()), (1, 1));
+    board.ok(&["settle", "--from", "alpha", &own]); // twice is no error
+    assert!(!board
+        .run(&["settle", &other], "", Stdio::piped())
+        .status
+        .success()); // nobody
 }

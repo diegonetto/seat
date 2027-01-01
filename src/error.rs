@@ -42,6 +42,9 @@ pub enum SeatError {
     #[error("done: {0}")]
     Done(String),
 
+    #[error("settle: {0}")]
+    Settle(String),
+
     #[error("seat {0} has no token on this board")]
     GhostSeat(String),
 

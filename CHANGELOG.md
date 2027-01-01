@@ -24,6 +24,8 @@ Notable changes to this crate. Versions follow semantic versioning.
 
 ### Added
 
+- `seat settle <ID>...`: a seat takes its own question off the owner's
+  unread mail when he answered it in the seat's chat.
 - `pane-door` serves the venture seats: `matter-main` on 7709,
   `blessing-main` on 7710, `bll-main` on 7711.
 - A seat that is started over and over waits. `seat-supervise` keeps the

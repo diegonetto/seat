@@ -12,6 +12,7 @@ mod identity;
 mod msg;
 mod seat;
 mod session;
+mod settle;
 mod sleep;
 #[cfg(test)]
 mod testutil;
@@ -72,6 +73,17 @@ enum Command {
         /// anywhere on the board (each id 8 lowercase hex characters)
         #[arg(long, value_name = "ID", num_args = 1.., conflicts_with = "lease")]
         done: Vec<String>,
+    },
+    /// Take your own question off the owner's unread mail: he answered it
+    /// in your chat. Only mail you sent to `inbox` is moved, and it stays
+    /// where it was in the chat
+    Settle {
+        /// The ids `seat send` printed
+        #[arg(required = true, value_name = "ID")]
+        ids: Vec<String>,
+        /// As in `send`: needed only outside a seat's own session
+        #[arg(long)]
+        from: Option<String>,
     },
     /// Archive leased messages by id, found anywhere on the board: each
     /// id 8 lowercase hex, and each id settles on its own — a refused
@@ -181,6 +193,11 @@ fn dispatch(root: &Path, cmd: Command, session: Option<&str>) -> error::Result<(
                 let mut out = std::io::stdout().lock();
                 drain::drain(root, &seat, &mut out)
             }
+        }
+        Command::Settle { ids, from } => {
+            let door = std::env::var(identity::SENDER_ENV).ok();
+            let from = identity::named_by_door(root, from, session, door);
+            settle::cmd_settle(root, from.as_deref(), session, &ids)
         }
         Command::Done { ids } => {
             let mut err = std::io::stderr();
