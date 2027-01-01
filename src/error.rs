@@ -51,6 +51,9 @@ pub enum SeatError {
     #[error("seat {0} is not registered on this board")]
     UnknownSeat(String),
 
+    #[error("seat {seat} takes no mail: {instead}")]
+    Closed { seat: String, instead: String },
+
     #[error("bad name {0:?}: letters, digits, '-', '_', '.' only; no leading dot; max 64 chars")]
     BadName(String),
 

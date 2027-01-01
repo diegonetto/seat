@@ -177,6 +177,7 @@ pub(crate) fn send_with(
     valid_name(from)?;
     valid_name(to)?;
     seat::read_meta_named(root, to)?;
+    seat::refuse_closed(root, to)?;
     let token = sender_token(root, from)?;
     // Missing meta stays GhostSeat. read_meta_named would turn it
     // into UnknownSeat, which is the destination's error.

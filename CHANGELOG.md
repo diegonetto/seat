@@ -26,6 +26,9 @@ Notable changes to this crate. Versions follow semantic versioning.
 
 ### Added
 
+- A file `closed` in a seat's directory closes its mailbox: `seat send`
+  refuses, and says what the file says. A mailbox nobody read any more
+  took mail for a day and answered "sent".
 - `seat settle <ID>...`: a seat takes its own question off the owner's
   unread mail when he answered it in the seat's chat.
 - `pane-door` serves the venture seats: `matter-main` on 7709,

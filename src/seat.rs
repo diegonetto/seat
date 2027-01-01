@@ -174,6 +174,23 @@ impl Flock {
     }
 }
 
+/// The file in a seat's directory that closes its mailbox: what it says
+/// is printed to whoever mails the seat (`mail NAME instead`).
+pub(crate) const CLOSED_FILE: &str = "closed";
+
+/// Refuse a send to a seat whose mailbox is closed: nobody reads it, so
+/// "sent" would be false.
+pub(crate) fn refuse_closed(root: &Path, name: &str) -> Result<()> {
+    match std::fs::read_to_string(seat_dir(root, name).join(CLOSED_FILE)) {
+        Ok(says) => Err(SeatError::Closed {
+            seat: name.to_string(),
+            instead: says.split_whitespace().collect::<Vec<_>>().join(" "),
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// rfc3339 "now" for meta timestamps (last_seen, last_drained).
 pub fn now_ts() -> String {
     chrono::Utc::now().to_rfc3339()

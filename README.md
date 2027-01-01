@@ -326,6 +326,10 @@ printf 'Bearer bot-token\n'         > "$ROOT/seats/matter-grokbot/webhook.auth"
   401 or 403, and every failed ring's line in `dispatch.log` ends
   with `(check webhook.auth: one line, "Bearer <token>")`.
 
+A mailbox nobody reads any more is closed by a file `closed` in its
+seat directory: `seat send` to it is refused with what the file says
+(`mail NAME instead`). Remove the file to open it.
+
 `seat dispatch` must be running on the machine that holds the board
 (the `seat-dispatch` user service). Ring results land in
 `<root>/dispatch.log`: one `failure` line per failed ring — a

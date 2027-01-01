@@ -885,6 +885,28 @@ fn send_names_a_ghost_sender_and_an_unknown_destination_in_full() {
     );
 }
 
+/// A mailbox nobody reads any more says so to who mails it, and names
+/// the one to use; nothing is left in it. Its own sends still go out.
+#[test]
+fn send_refuses_a_closed_mailbox_and_names_the_one_to_use() {
+    let root = setup();
+    for name in ["alpha", "beta"] {
+        cmd_register(&root, name, "sb", None, None, Vec::new(), None, None).unwrap();
+    }
+    let beta = seat::seat_dir(&root, "beta");
+    std::fs::write(beta.join("closed"), "mail alpha\ninstead\n").unwrap();
+    assert_eq!(
+        cmd_send(&root, Some("alpha"), "beta", "hi", None)
+            .unwrap_err()
+            .to_string(),
+        "seat beta takes no mail: mail alpha instead"
+    );
+    assert_eq!(std::fs::read_dir(beta.join("inbox")).unwrap().count(), 0);
+    cmd_send(&root, Some("beta"), "alpha", "hi", None).unwrap();
+    std::fs::remove_file(beta.join("closed")).unwrap();
+    cmd_send(&root, Some("alpha"), "beta", "hi", None).unwrap();
+}
+
 /// A sender that has a token but no readable meta.json is refused
 /// before publish. No meta.json is GhostSeat (`seat {name} has no
 /// token on this board`); corrupt JSON is CorruptMeta. Either way
