@@ -19,6 +19,8 @@ use std::sync::Mutex;
 
 /// The seat alarms are sent as (it must be registered, with a token).
 pub(crate) const SEAT: &str = "sb-watch";
+/// The seat whose mail is Diego's, read and written through hq.
+const DIEGO: &str = "inbox";
 /// `<root>/alarm-seat`: the seat alarms are mailed to (one line).
 const ALARM_SEAT_FILE: &str = "alarm-seat";
 const STATE_FILE: &str = "dispatch-alarms.json";
@@ -195,8 +197,10 @@ struct WorkingNotice {
 /// The notices this pass owes, each recorded in `state` as sent: one
 /// per `working` item whose message is older than
 /// `WORKING_NOTICE_AFTER_MIN` and whose sender was not told yet. Mail
-/// from `sb-watch` gets none (an alarm about an alarm), nor does a file
-/// that does not read and verify. The caller stores `state` before it
+/// from `sb-watch` gets none (an alarm about an alarm), nor does
+/// Diego's own (`inbox`: hq shows him that the seat works, and a mail
+/// of ids would stand there as a chat), nor a file that does not read
+/// and verify. The caller stores `state` before it
 /// sends, so a failed send or a crash never repeats one.
 fn take_working_notices(
     root: &Path,
@@ -220,7 +224,7 @@ fn take_working_notices(
         let Some(header) = crate::drain::verified_header(root, seat, &path) else {
             continue;
         };
-        if header.from == SEAT {
+        if header.from == SEAT || header.from == DIEGO {
             continue;
         }
         item.working_notice_at = Some(seat::now_ts());

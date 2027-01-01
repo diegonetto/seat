@@ -1253,6 +1253,16 @@ fn a_working_message_past_20_minutes_tells_its_sender_once() {
     assert!(!log.contains("cause="), "a working item never pages: {log}");
 }
 
+/// Diego's own message waits as long, and no notice stands in his Inbox.
+#[test]
+fn a_working_message_of_diegos_tells_him_nothing() {
+    let _env = crate::testutil::throwaway_home();
+    let (root, _hub, mut client, _, _) = held_board("inbox", 21);
+    pass_waits(&root, &mut client);
+    assert!(unread(&root, "inbox").is_empty());
+    assert!(!log_text(&root).contains("working-notice"));
+}
+
 /// The clock is the message's age: `working` at 19 minutes is silent,
 /// and the one mail goes once the same item is past 20, on a pass that
 /// moves no phase. Its age is advanced by renaming the file and its key.

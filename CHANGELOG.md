@@ -4,6 +4,11 @@ Notable changes to this crate. Versions follow semantic versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- A message of Diego's that waits on a long turn no longer sends him a
+  mail of ids from `sb-watch`: hq shows him that the seat works.
+
 ### Added
 
 - `pane-door` serves the venture seats: `matter-main` on 7709,
