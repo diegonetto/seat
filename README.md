@@ -407,7 +407,9 @@ decided like this:
 - Without a binding (services, bridges, an ad-hoc terminal), an explicit
   `--from` behaves exactly as `--from` always did.
 - Without a binding, an omitted `--from` on `send` is refused: a script
-  has to name the seat it speaks for.
+  has to name the seat it speaks for. A door that lets in sessions of no
+  seat (a command sent here from another machine) sets `SEAT_SENDER` to a
+  registered seat's name, and such a send goes out as that seat.
 - `inbox` is the owner, as he writes in hq. On the command line only
   hq's bridge sends as it, known by its systemd unit,
   `seat-mail-bridge.service`; anyone else is refused.

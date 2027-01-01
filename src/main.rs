@@ -160,6 +160,8 @@ fn dispatch(root: &Path, cmd: Command, session: Option<&str>) -> error::Result<(
         ),
         Command::Send { from, to, body } => {
             let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+            let door = std::env::var(identity::SENDER_ENV).ok();
+            let from = identity::named_by_door(root, from, session, door);
             identity::owner_only(from.as_deref(), &cgroup)?;
             verbs::cmd_send(root, from.as_deref(), &to, &body, session)
         }

@@ -19,6 +19,10 @@
 //!   bridges, an ad-hoc terminal) sends with an explicit `--from`; an
 //!   omitted one is refused. It used to mean `inbox`, and a script that
 //!   named no sender wrote in the owner's name.
+//! - A door that lets sessions of no seat in says who they are:
+//!   [`SENDER_ENV`] is the sender of a `send` that names none
+//!   ([`named_by_door`]). A bound session's seat and an explicit
+//!   `--from` go before it.
 //! - `inbox` is the owner, as he writes in hq. On the command line only
 //!   hq's bridge sends as it: the process runs in the systemd unit
 //!   [`BRIDGE_UNIT`] ([`owner_only`]).
@@ -42,6 +46,21 @@ pub const INBOX: &str = "inbox";
 
 /// The systemd user unit of hq's bridge, the one sender of his words.
 pub const BRIDGE_UNIT: &str = "seat-mail-bridge.service";
+
+/// The environment variable a door sets for the sessions it lets in.
+pub const SENDER_ENV: &str = "SEAT_SENDER";
+
+/// The `--from` this call goes on with: its own, else for a caller that
+/// is no seat's session the name its door gave it (empty is none).
+pub fn named_by_door(
+    root: &Path,
+    explicit_from: Option<String>,
+    env_session: Option<&str>,
+    door: Option<String>,
+) -> Option<String> {
+    let bound = env_session.is_some_and(|id| Bindings::load(root).bound_seat(id).is_some());
+    explicit_from.or_else(|| door.filter(|name| !bound && !name.is_empty()))
+}
 
 /// Refuse `--from inbox` from any process but hq's bridge. `cgroup` is
 /// the caller's `/proc/self/cgroup`, read at the CLI edge; an unreadable
@@ -274,6 +293,20 @@ mod tests {
         // An unparseable file means no bindings.
         write_bindings_file(&root, "{ nope");
         assert_eq!(bound_session(&root, "opus-main"), None);
+    }
+
+    #[test]
+    fn a_door_names_only_who_has_no_name() {
+        let root = temp_root("identity-door");
+        sample(&root);
+        let door = || Some("guest".to_string());
+        let own = || Some("alpha".to_string());
+        assert_eq!(named_by_door(&root, None, None, door()), door());
+        assert_eq!(named_by_door(&root, None, Some("adhoc"), door()), door());
+        assert_eq!(named_by_door(&root, own(), None, door()), own());
+        assert_eq!(named_by_door(&root, None, Some(OPUS), door()), None);
+        assert_eq!(named_by_door(&root, None, None, Some(String::new())), None);
+        assert_eq!(named_by_door(&root, None, None, None), None);
     }
 
     /// The unit counts as a whole path part: a unit whose name only
