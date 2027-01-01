@@ -650,6 +650,16 @@ def stated_model(argv):
     return None
 
 
+def stated_effort(argv):
+    """Where a claude argv states its effort: (index of the word, text before it, effort), or None."""
+    for i, arg in enumerate(argv):
+        if arg == "--effort" and i + 1 < len(argv):
+            return i + 1, "", argv[i + 1]
+        if arg.startswith("--effort="):
+            return i, "--effort=", arg.split("=", 1)[1]
+    return None
+
+
 def launch_model(argv, wrapper_default=None):
     """The model an argv launches with: its --model/-m value, else the wrapper's default, else None."""
     stated = stated_model(argv)
@@ -667,8 +677,11 @@ def wrapper_model(argv0):
 
 
 def launch_effort(argv, kind):
-    """The effort an argv launches with, or None: codex `-c model_reasoning_effort=`, grok `--reasoning-effort`.
-    claude states none (its settings file carries it); glm and agy carry none."""
+    """The effort an argv launches with, or None: claude `--effort`, codex `-c model_reasoning_effort=`, grok
+    `--reasoning-effort`. glm and agy carry none."""
+    if kind == "claude":
+        stated = stated_effort(argv)
+        return stated[2] if stated else None
     for i, arg in enumerate(argv):
         if kind == "codex" and arg == "-c" and argv[i + 1:i + 2] and argv[i + 1].startswith("model_reasoning_effort="):
             return argv[i + 1].split("=", 1)[1]
@@ -680,7 +693,7 @@ def launch_effort(argv, kind):
 
 
 def settings_effort(home):
-    """The effort claude's settings file carries (its launch never states one), or None."""
+    """The effort claude's settings file carries, for a launch that states none, or None."""
     try:
         value = json.loads((Path(home) / ".claude" / "settings.json").read_text()).get("effort")
     except (OSError, ValueError, AttributeError):
@@ -714,7 +727,7 @@ def pins():
         effort = row.get("effort")
         if isinstance(effort, str) and effort:
             kind = row.get("harness")
-            found = settings_effort(home) if kind == "claude" else launch_effort(argv, kind)
+            found = launch_effort(argv, kind) or (settings_effort(home) if kind == "claude" else None)
             if found is not None:
                 words += ", effort " + ("ok" if found == effort else "drift (" + found + ")")
         report[seat] = words

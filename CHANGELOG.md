@@ -14,6 +14,8 @@ Notable changes to this crate. Versions follow semantic versioning.
 
 ### Fixed
 
+- `seat-sit` puts the seat map's effort into a claude seat's launch. One
+  that stated none opened at the CLI's default, whatever the map said.
 - A message that `seat read` refused is named even when the print of the
   next one fails, and a `read --lease` killed in its print leaves its
   `leased` line.

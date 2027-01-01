@@ -305,6 +305,28 @@ class MapModelTest(PaneCase):
                 self.assertNotIn("seat-sit:", text)
                 self.assertEqual((path.read_bytes(), path.stat().st_ino), (saved, inode))
 
+    def test_a_claude_seat_is_launched_with_the_maps_effort(self):
+        row = {"harness": "claude", "model": "new-model", "effort": "high"}
+        self.map.write_text(json.dumps({"seats": {self.SEAT: row}}))
+        for before, after, says in (
+                (["--model", "old-model", "--chrome"], ["--model", "new-model", "--effort", "high", "--chrome"],
+                 "model new-model and effort high replaces old-model and none"),
+                (["--model=new-model"], ["--model=new-model", "--effort", "high"], "effort high replaces none"),
+                (["--effort=low", "-m", "new-model"], ["--effort=high", "-m", "new-model"], "effort high replaces low"),
+                (["-m", "new-model", "--effort", "high"], ["-m", "new-model", "--effort", "high"], None)):
+            with self.subTest(before=before):
+                self.store(before)
+                self.stored["harness"] = "claude"
+                (self.runtime / "harness.json").write_text(json.dumps(self.stored))
+                words, text = self.launch()
+                self.assertEqual(words, after)
+                self.assertEqual(json.loads((self.runtime / "harness.json").read_text())["argv"][1:], after)
+                shown = " ".join(text.split())
+                self.assertIn(says, shown) if says else self.assertNotIn("seat-sit:", shown)
+        row["harness"] = "codex"  # another CLI spells it its own way: its launch is left alone
+        self.map.write_text(json.dumps({"seats": {self.SEAT: row}}))
+        self.unchanged(["--model", "new-model"], None)
+
     def unchanged(self, words, says, extra_env=""):
         saved = self.store(words)
         got, text = self.launch(extra_env)

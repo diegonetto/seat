@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Stored pane command for one gallery seat: seat-sit <seat>.
 # Records the pane target (pane.pid, wake-target.json) for the wake and
-# pane-door lookups, puts the seat map's model into the launch, then replaces
+# pane-door lookups, puts the seat map's model and effort into the launch, then replaces
 # itself with seat-supervise, which holds a seat that is started over and over,
 # waits for the HAPI hub (a HAPI-wrapped harness), runs the harness as the pane's
 # foreground process group, and leaves a trace (harness-exit.log) when a
@@ -10,6 +10,8 @@
 # The model: when harness.json's argv states one and `dkt seats --json` names
 # another for the seat, the map's is launched and written back to harness.json.
 # When the map cannot be read, or names none, harness.json is used as it is.
+# The effort: a claude launch that states none opens at the CLI's own default, so the
+# map's goes in as `--effort`, in place of a stated one or behind the model.
 # SEAT_MAP_TIMEOUT (seconds, default 15) bounds the map read.
 set -u
 
@@ -92,8 +94,8 @@ def say(line):
     sys.stderr.write("seat-sit: " + " ".join(line.split()) + "\n")
 
 
-def map_model(role):
-    """(the map's model for the seat, "") or (None, why there is none)."""
+def map_row(role):
+    """(the map's model for the seat, its effort or None, "") or (None, None, why there is no model)."""
     try:
         limit = float(os.environ.get("SEAT_MAP_TIMEOUT", "15"))
     except ValueError:
@@ -101,17 +103,28 @@ def map_model(role):
     try:
         seats = role.seat_map(limit)
     except role.Result as result:
-        return None, result.value["reason"]
+        return None, None, result.value["reason"]
     if seat not in seats:
-        return None, "the seat map does not know " + seat
-    model = seats[seat].get("model") if isinstance(seats[seat], dict) else None
+        return None, None, "the seat map does not know " + seat
+    row = seats[seat] if isinstance(seats[seat], dict) else {}
+    model, effort = row.get("model"), row.get("effort")
     if not isinstance(model, str) or not model:
-        return None, "the seat map names no model for " + seat
-    return model, ""
+        return None, None, "the seat map names no model for " + seat
+    return model, effort if isinstance(effort, str) and effort else None, ""
 
 
-def with_map_model(argv):
-    """The argv to launch: the map's model in place of the one argv states."""
+def with_effort(role, argv, effort):
+    """`argv` stating `effort`, and the one it stated before."""
+    stated = role.stated_effort(argv)
+    if stated is not None:
+        index, prefix, found = stated
+        return [*argv[:index], prefix + effort, *argv[index + 1:]], found
+    after = role.stated_model(argv)[0] + 1
+    return [*argv[:after], "--effort", effort, *argv[after:]], "none"
+
+
+def with_map_row(argv):
+    """The argv to launch: the map's model and effort in place of the ones argv states."""
     # seat-role.py holds the one rule for what counts as stating a model.
     sys.dont_write_bytecode = True
     spec = importlib.util.spec_from_file_location("seat_role", role_path)
@@ -121,25 +134,30 @@ def with_map_model(argv):
     if stated is None:
         return argv
     index, prefix, found = stated
-    model, why = map_model(role)
+    model, effort, why = map_row(role)
     if model is None:
         say(f"{why}; launching with harness.json's model {found}")
         return argv
-    if model == found:
+    settled = [*argv[:index], prefix + model, *argv[index + 1:]]
+    new, old = [f"model {model}"] * (model != found), [found] * (model != found)
+    if effort is not None and harness.get("harness") == "claude":
+        settled, had = with_effort(role, settled, effort)
+        new, old = new + [f"effort {effort}"] * (effort != had), old + [had] * (effort != had)
+    if not new:
         return argv
-    argv = [*argv[:index], prefix + model, *argv[index + 1:]]
+    new, old = " and ".join(new), " and ".join(old)
     try:
-        role.atomic_write(pathlib.Path(harness_path), {**harness, "argv": argv})
-        say(f"the seat map's model {model} replaces {found} in harness.json")
+        role.atomic_write(pathlib.Path(harness_path), {**harness, "argv": settled})
+        say(f"the seat map's {new} replaces {old} in harness.json")
     except OSError as error:
-        say(f"launching with the seat map's model {model}, not {found}; harness.json was not updated: {error}")
-    return argv
+        say(f"launching with the seat map's {new}, not {old}; harness.json was not updated: {error}")
+    return settled
 
 
 try:
-    argv = with_map_model(argv)
+    argv = with_map_row(argv)
 except Exception as error:  # the map never stops a launch
-    say(f"the seat map's model could not be checked ({error!r}); launching with harness.json as it is")
+    say(f"the seat map could not be checked ({error!r}); launching with harness.json as it is")
 out = sys.stdout.buffer
 out.write(str(len(env)).encode() + b"\0")
 for key, value in sorted(env.items()):

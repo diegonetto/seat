@@ -494,12 +494,14 @@ behaviour from the agent-skills library. One line each:
   seat map. A stated model that drifts is corrected at the seat's next
   start; a wrapper's own model and the effort are only reported.
 - `kit/scripts/seat-sit` — the stored pane command for a gallery seat:
-  it records the pane target, settles the model, then replaces itself
+  it records the pane target, settles the model and effort, then replaces itself
   with seat-supervise. A seat's model is set in one place, the docket seat
   map (`seats.<seat>.model` in `dkt seats --json`). When the `argv` in the
   seat's `harness.json` states another (`--model X`, `--model=X` or
   `-m X`), the launch uses the map's and `harness.json` is rewritten with
-  it. The copy in `harness.json` is used only when the map cannot be read
+  it. A claude seat's effort (`seats.<seat>.effort`) goes in the same way,
+  as `--effort`: put in place of a stated one, or behind the model when
+  none is stated, for then the CLI opens at its own default. The copy in `harness.json` is used only when the map cannot be read
   within 15 seconds, does not know the seat or names no model, and the pane
   says which. An `argv` that states no model is left alone. A running seat
   takes a new model at its next start.
