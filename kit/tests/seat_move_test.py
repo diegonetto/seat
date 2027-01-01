@@ -117,6 +117,10 @@ class SeatMoveTest(unittest.TestCase):
     def rows(self):
         return json.loads(self.map.read_text())["seats"]
 
+    def noted(self):
+        log = self.state / "moves.jsonl"
+        return [json.loads(words) for words in log.read_text().splitlines()] if log.exists() else []
+
     def mails(self):
         return [(c[-2], c[-1]) for c in self.calls if c[:2] == ("seat", "send")]
 
@@ -136,6 +140,14 @@ class SeatMoveTest(unittest.TestCase):
         self.assertIn(f"still says it: {self.folder}/AGENTS.md:1: You run on m1.", out)
         self.assertEqual([to for to, _ in self.mails()], ["watcher"])
         self.assertEqual(len(list(self.map.parent.glob("seats.json.bak-*"))), 1)
+        (noted,) = self.noted()
+        self.assertRegex(noted.pop("at"), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual(noted, {"seat": SEAT, "name": "Crew", "account": "two", "harness": "claude", "model": "m2", "effort": "high"})
+
+    def test_a_log_that_cannot_be_written_does_not_stop_a_move(self):
+        (self.state / "moves.jsonl").mkdir()
+        self.assertIn("moves.jsonl could not be written", self.move("--account", "two", "--go")[0])
+        self.assertEqual(self.rows()[SEAT]["account"], "two")
 
     def test_a_login_that_never_saw_the_folder_is_told_to_trust_it(self):
         self.shown = " Trust this folder?\n /x\n ❯ No, exit\n   Yes, I trust this folder\n"
@@ -147,7 +159,7 @@ class SeatMoveTest(unittest.TestCase):
         before = self.map.read_bytes()
         self.move("--go")
         self.assertEqual(self.starts, [("one", "m1", ["--resume", "native", "--existing-session-id", CHAT])])
-        self.assertEqual(self.map.read_bytes(), before)
+        self.assertEqual((self.map.read_bytes(), self.noted()), (before, []))
 
     def test_another_harness_is_a_new_chat_with_the_old_words_saved(self):
         out, _ = self.move("--harness", "codex", "--account", "gpt", "--model", "g1", "--go", "--from", "boss")
@@ -182,6 +194,7 @@ class SeatMoveTest(unittest.TestCase):
         self.assertIn("runs as before, in its own chat", out)
         self.assertEqual(self.rows()[SEAT], self.row)
         self.assertEqual([s[0] for s in self.starts], ["two", "one"])
+        self.assertEqual([n["account"] for n in self.noted()], ["two", "one"])
         self.assertEqual(self.starts[1][2][:2], ["--resume", "native"])
 
     def test_a_seat_on_the_wrong_login_or_model_goes_back(self):
@@ -228,7 +241,7 @@ class SeatMoveTest(unittest.TestCase):
             return rows
         with patch.object(ROLE, "seat_map", strict):
             self.assertIn("effort hgih", self.move("--effort", "hgih", "--go", code=2)[1])
-        self.assertEqual((self.rows()[SEAT], self.starts), (self.row, []))  # the seat was not touched
+        self.assertEqual((self.rows()[SEAT], self.starts, self.noted()), (self.row, [], []))  # the seat was not touched
         hub, asked = ROLE.Wake.hub, []
 
         def flaky(wake, path, deadline):

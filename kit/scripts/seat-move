@@ -13,6 +13,9 @@ says, the old row comes back and the seat is started as it was.
 
 launches.json, per account: `refuses` {part of a model's name: why}; `proof` {NAME: text or null}, what the agent's own
 environment must say when it runs on that account.
+
+Every change of one of the four adds a line to `moves.jsonl` in the seat folder, what the seat is from that moment on:
+a chat's own file does not say which plan a call drew on. A seat put back adds a second line; a plain start adds none.
 """
 import argparse
 import datetime
@@ -110,6 +113,19 @@ class Move:
         self.wake.connect_hub(deadline)
         session = self.wake.hub("/sessions/" + found.group(1), deadline).get("session")
         return session if isinstance(session, dict) else None
+
+    def note(self, row):
+        """One line of moves.jsonl: what the seat is from now on. A plain start, or a log that cannot be written, adds none."""
+        if line(self.new) == line(self.old):
+            return
+        at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        words = {"at": at, "seat": self.seat, "name": row.get("name")}
+        words.update((f, row.get(f)) for f in ("account", "harness", "model", "effort"))
+        try:
+            with (self.wake.state / "moves.jsonl").open("a") as log:
+                log.write(json.dumps(words) + "\n")
+        except OSError as error:
+            say(f"moves.jsonl could not be written: {error}")
 
     def resume(self, session):
         """The words that start claude again in this chat, or None."""
@@ -220,6 +236,7 @@ class Move:
             except ROLE.Result as result:
                 write_row(self.seat, self.old)
                 raise Refused(result.value["reason"]) from None
+            self.note(self.new)
         try:
             why = self.start(back if self.keeps else None) or self.proof(self.new)
         except Exception as error:  # whatever it was, the seat goes back
@@ -240,6 +257,7 @@ class Move:
         say(f"NOT MOVED: {why}. Putting the old one back.")
         try:
             write_row(self.seat, self.old)
+            self.note(self.old)
             self.wake.harness_path.write_bytes(kept)
             failed = self.start(back)
         except Exception as error:

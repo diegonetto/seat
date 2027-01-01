@@ -38,6 +38,7 @@ Notable changes to this crate. Versions follow semantic versioning.
 - `seat-move` moves a seat to another harness, account, model or effort in
   one command, keeps its chat where it can, proves the result and puts the
   old one back when it does not hold. `seat-chat-export` saves a chat's words.
+  `moves.jsonl` keeps when each seat changed, and to what.
 - A file `closed` in a seat's directory closes its mailbox: `seat send`
   refuses, and says what the file says. A mailbox nobody read any more
   took mail for a day and answered "sent".

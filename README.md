@@ -534,7 +534,9 @@ behaviour from the agent-skills library. One line each:
   the middle of a turn unless `--now`, and a seat moving itself. When the
   seat does not come up as the map's row says (the process's own
   environment against the account's `proof`, the hub's word for the model),
-  the old row comes back and the seat starts as it was.
+  the old row comes back and the seat starts as it was. A change of one of
+  the four adds a line to `moves.jsonl` in the seat folder: what the seat
+  is from that moment on.
 - `kit/scripts/seat-supervise` — holds a seat that is started over and
   over: when five or more starts came in the 30 minutes before this one
   (`starts.json` in the seat's runtime directory; a held start counts too),
