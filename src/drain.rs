@@ -126,7 +126,7 @@ pub fn drain(root: &Path, seat_name: &str, out: &mut dyn Write) -> Result<()> {
 /// by now, and no later read says its name.
 fn unprinted(seat_name: &str, received: &Received, print: SeatError) -> SeatError {
     if let Err(refused) = report_failures(seat_name, received) {
-        eprintln!("read: {refused}");
+        eprintln!("{refused}"); // its own text begins with `read:`
     }
     print
 }
@@ -225,8 +225,9 @@ pub fn hold(root: &Path, seat_name: &str, out: &mut dyn Write) -> Result<()> {
         // The mtime before the lease, put back if the print fails.
         let before = std::fs::metadata(&staged)
             .and_then(|m| m.modified())
-            .map_err(cannot_set)?;
-        set_mtime(&staged, deadline).map_err(cannot_set)?;
+            .map_err(cannot_set)
+            .and_then(|m| set_mtime(&staged, deadline).map_err(cannot_set).map(|()| m))
+            .map_err(|e| unprinted(seat_name, &received, e))?;
         // Before the print: a reader killed in it leaves its name.
         dstate::log_line(
             root,
@@ -238,10 +239,11 @@ pub fn hold(root: &Path, seat_name: &str, out: &mut dyn Write) -> Result<()> {
             // The reader never got it: clear the deadline so the next
             // read prints it.
             set_mtime(&staged, before).map_err(|re| {
-                SeatError::Drain(format!(
+                let text = format!(
                     "cannot clear the lease deadline on {}: {re}",
                     staged.display()
-                ))
+                );
+                unprinted(seat_name, &received, SeatError::Drain(text))
             })?;
             dstate::log_line(
                 root,

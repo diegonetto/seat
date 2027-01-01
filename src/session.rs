@@ -106,13 +106,16 @@ pub struct Pane {
 /// The liveness query: `list-panes -a -F` over every session.
 /// A pane with no `@seat` (a window this program did not open) yields
 /// an empty third field and is skipped. A dead server is not an error:
-/// nothing is running. Any other failed listing is one: it says nothing
-/// about what runs.
+/// nothing is running; nor is a server with no session, or one that ends
+/// meanwhile. Any other failed listing is one: it says nothing about
+/// what runs.
 pub fn panes(prog: &str) -> Result<Vec<Pane>> {
     let out = tmux(prog, &["list-panes", "-a", "-F", PANE_FMT])?;
     if !out.status.success() {
         let said = String::from_utf8_lossy(&out.stderr);
-        if said.contains("no server running") || said.contains("error connecting to") {
+        let absent = said.contains("error connecting to") && said.contains("No such file");
+        let none = ["no server running", "no current target", "server exited"];
+        if absent || none.iter().any(|words| said.contains(words)) {
             return Ok(Vec::new());
         }
         return Err(SeatError::Tmux(tmux_failure_line(

@@ -151,7 +151,12 @@ fn a_listing_that_fails_is_an_error_and_a_dead_server_is_not() {
     let out = says("protocol version mismatch");
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("protocol version mismatch"));
+    assert!(!says("error connecting to /tmp/x (Permission denied)")
+        .status
+        .success());
     for dead in [
+        "no current target",
+        "server exited unexpectedly",
         "no server running on /tmp/x",
         "error connecting to /tmp/x (No such file or directory)",
     ] {
