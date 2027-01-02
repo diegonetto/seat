@@ -4,6 +4,12 @@ Notable changes to this crate. Versions follow semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- `kit/scripts/seat-new`: one command makes a seat, from nothing to its
+  first mail. It took a hand-written `harness.json`, a `seat register`, a
+  row in the map, a `seat up` and a wake.
+
 ### Changed
 
 - One incident is one mail. A machine out of memory fires ten alarms in

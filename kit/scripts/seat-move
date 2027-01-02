@@ -116,8 +116,10 @@ class Move:
 
     def note(self, row):
         """One line of moves.jsonl: what the seat is from now on. A plain start, or a log that cannot be written, adds none."""
-        if line(self.new) == line(self.old):
-            return
+        if line(self.new) != line(self.old):
+            self.log(row)
+
+    def log(self, row):
         at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         words = {"at": at, "seat": self.seat, "name": row.get("name")}
         words.update((f, row.get(f)) for f in ("account", "harness", "model", "effort"))

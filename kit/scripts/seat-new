@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""seat-new SEAT --cwd FOLDER --account A --model M [--name N] [--harness claude] [--effort high] [--go]: one new seat,
+from nothing to its first mail. Without --go it only says what it would do.
+
+What one seat is made of, in this order: its place on the board (`seat register`, with seat-sit as its command), its
+runtime folder, its row in docket's seat map, its pane and chat. The launch is made from the row and launches.json, as
+at every start; its page in the browser makes itself (pane-door). Then it is proved as a move is: the process's own
+login, and the hub's word for the model.
+
+It refuses, with nothing changed, a name the map has, a folder that is not there, and what launches.json does not hold.
+When the seat does not come up its row goes again, so docket names no seat that does not run; the board keeps its
+place, and the same command may be tried again.
+"""
+import argparse
+import datetime
+import importlib.machinery
+import importlib.util
+import json
+import re
+import shutil
+import sys
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
+LOADER = importlib.machinery.SourceFileLoader("seat_move", str(KIT / "seat-move"))
+MOVE = importlib.util.module_from_spec(importlib.util.spec_from_loader("seat_move", LOADER))
+LOADER.exec_module(MOVE)
+ROLE, Refused, say = MOVE.ROLE, MOVE.Refused, MOVE.say
+NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
+
+
+def runtimes():
+    home = Path(MOVE.os.environ.get("SEAT_ROLE_HOME") or Path.home())
+    return Path(MOVE.os.environ.get("SEAT_RUNTIMES") or home / "Projects/.seat-runtimes")
+
+
+def checked(seat, row):
+    """The seat's launch, or Refused. Nothing is written here."""
+    if not NAME.fullmatch(seat):
+        raise Refused(f"{seat} is no name for a seat: small letters, digits, . _ -")
+    if seat in ROLE.seat_map():
+        raise Refused(f"{seat} is in the seat map already: seat-move changes it")
+    if not Path(row["cwd"]).is_absolute():
+        raise Refused("the folder needs its whole path")
+    plans = ROLE.launches(runtimes())
+    made, why = ROLE.made_launch(seat, row, {}, plans)
+    if made is None:
+        raise Refused(why or f"launches.json does not say how {row['harness']} is started")
+    for part, reason in (((plans.get("accounts") or {}).get(row["account"]) or {}).get("refuses") or {}).items():
+        if part in row["model"]:
+            raise Refused(f"{row['account']} does not serve {row['model']}: {reason}")
+    return made
+
+
+def rows(change):
+    """docket's map with `change` made to its seats, the whole file by rename."""
+    doc = json.loads(MOVE.map_file().read_text())
+    change(doc["seats"])
+    ROLE.atomic_write(MOVE.map_file(), doc)
+
+
+def place(seat, row, made):
+    """The seat's place on the board and its runtime folder. Both may stand from a try before."""
+    done = MOVE.run("seat", "register", "--seat", seat, "--cwd", row["cwd"], "--mail-limit", "8760h", "--",
+                    str(KIT / "seat-sit"), seat)
+    if done.returncode:
+        raise Refused("the board did not take it: " + done.stderr.strip()[-200:])
+    runtime = runtimes() / seat
+    runtime.mkdir(mode=0o700, exist_ok=True)
+    ROLE.atomic_write(runtime / "harness.json", made)
+    if row["harness"] == "codex":
+        MOVE.trust(row["cwd"])
+
+
+def go(seat, row, made, mover):
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    place(seat, row, made)
+    shutil.copy2(MOVE.map_file(), MOVE.map_file().with_name(f"seats.json.bak-{stamp}-{seat}"))
+    rows(lambda seats: seats.update({seat: row}))
+    move = None
+    try:
+        move = MOVE.Move(seat, {})  # reads the row back: docket's own word on it
+        move.wake.memory_guard()
+        why = move.start() or move.proof(row)
+    except Exception as error:  # whatever it was, no row stays for a seat that does not run
+        why = error.value.get("reason") if isinstance(error, ROLE.Result) else repr(error)
+    if why:
+        rows(lambda seats: seats.pop(seat, None))
+        MOVE.run("seat", "down", seat)
+        say(f"NOT MADE: {why}. Its row is out of the seat map again.")
+        return 1
+    move.log(row)
+    move.greet(row, mover)
+    move.tell(f"{seat} is a new seat: {MOVE.line(row)}, in {row['cwd']}.", mover)
+    say(f"made: {seat}, {MOVE.line(row)}")
+    return 0
+
+
+def main(args):
+    parser = argparse.ArgumentParser(prog="seat-new", description="Make one seat, from nothing to its first mail.")
+    parser.add_argument("seat")
+    parser.add_argument("--cwd", required=True, help="the folder it starts in: one that is there")
+    parser.add_argument("--account", required=True)
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--name", help="what people call it; default: the seat's own name")
+    parser.add_argument("--harness", default="claude")
+    parser.add_argument("--effort", default="high")
+    parser.add_argument("--tenant", default="internal")
+    parser.add_argument("--go", action="store_true", help="do it; without it, only say what would be done")
+    parser.add_argument("--from", dest="mover", help="the seat that makes it, for the mails")
+    asked = parser.parse_args(args)
+    row = {"tenant": asked.tenant, "account": asked.account, "model": asked.model, "name": asked.name or asked.seat,
+           "harness": asked.harness, "effort": asked.effort, "cwd": asked.cwd}
+    try:
+        made = checked(asked.seat, row)
+        print(f"{asked.seat}, {row['name']}: {MOVE.line(row)}, in {row['cwd']}")
+        print(MOVE.meter(row["account"]))
+        if not asked.go:
+            print("nothing was done: say --go")
+            return 0
+        state = Path(MOVE.os.environ.get("SEAT_ROLE_HOME") or Path.home()) / ".local/share/seat"
+        with (state / "role-wake.lock").open("a") as lock:
+            try:
+                ROLE.fcntl.flock(lock, ROLE.fcntl.LOCK_EX | ROLE.fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Refused("another seat is being started this moment") from None
+            return go(asked.seat, row, made, asked.mover)
+    except Refused as refused:
+        print(f"refused: {refused}", file=sys.stderr)
+    except ROLE.Result as result:
+        print(f"refused: {result.value.get('reason')}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

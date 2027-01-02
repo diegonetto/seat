@@ -536,6 +536,11 @@ behaviour from the agent-skills library. One line each:
   within 15 seconds, does not know the seat or names no model, and the pane
   says which. An `argv` that states no model is left alone. A running seat
   takes a new model at its next start.
+- `kit/scripts/seat-new SEAT --cwd FOLDER --account A --model M [--name N]
+  [--harness H] [--effort E] [--go]` — one new seat, from nothing to its
+  first mail: its place on the board, its runtime folder, its row in
+  docket's map, its pane and chat, proved as a move is. Without `--go` it
+  only says what it would do. A seat that does not come up leaves no row.
 - `kit/scripts/seat-move SEAT [--harness H] [--account A] [--model M]
   [--effort E] [--now] [--go]` — moves one seat, every record with it, or
   with nothing given starts it again in its own chat. Without `--go` it
