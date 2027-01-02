@@ -540,7 +540,8 @@ behaviour from the agent-skills library. One line each:
   [--harness H] [--effort E] [--go]` — one new seat, from nothing to its
   first mail: its place on the board, its runtime folder, its row in
   docket's map, its pane and chat, proved as a move is. Without `--go` it
-  only says what it would do. A seat that does not come up leaves no row.
+  only says what it would do. It refuses a name the board has already. A
+  seat that does not come up is stopped and leaves no row.
 - `kit/scripts/seat-move SEAT [--harness H] [--account A] [--model M]
   [--effort E] [--now] [--go]` — moves one seat, every record with it, or
   with nothing given starts it again in its own chat. Without `--go` it
