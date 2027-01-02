@@ -60,11 +60,13 @@ class SeatNewTest(unittest.TestCase):
         made = json.loads((self.runtime / "harness.json").read_text())
         self.assertEqual(made["argv"], ["/h/hapi", "claude", "--model", "m2", "--effort", "high"])
         self.assertEqual([to for to, _ in self.mails()], ["new-main", "watcher"])
+        self.assertFalse((self.runtime / NEW.HALF).exists())
         (noted,) = self.noted()
         self.assertEqual((noted["seat"], noted["name"], noted["account"]), ("new-main", "New One", "one"))
 
     def test_what_is_refused_changes_nothing(self):
         for flags, seat, says in (((), "crew-main", "in the seat map already"), ((), "New Seat", "no name for a seat"),
+                                  ((), "new.main", "no name for a seat"), ((), "root", "no name for a seat"),
                                   (("--cwd", "/not/there"), "new-main", "is not there"), (("--cwd", "here"), "new-main", "whole path"),
                                   (("--account", "three"), "new-main", "no account three"),
                                   (("--account", "two", "--model", "big-1"), "new-main", "not in this plan")):
@@ -81,11 +83,53 @@ class SeatNewTest(unittest.TestCase):
                 with wrong if what == "model" else contextlib.nullcontext():
                     self.assertIn("NOT MADE: ", self.new("--go", code=1))
                 self.assertEqual(self.rows(), json.loads(self.before)["seats"])
-                self.assertEqual(self.calls[-1], ("seat", "down", "new-main"))
+                # One stop is the start's own; the other takes the half-made seat away, and then its page goes.
+                self.assertEqual(self.calls.count(("seat", "down", "new-main")), 2)
+                self.assertEqual(self.calls[-2:], [("seat", "down", "new-main"), ("systemctl", "--user", "reload", "--no-block", "pane-door.service")])
+                self.calls.clear()
         self.assertEqual((self.noted(), self.mails()), ([], []))
         self.comes_up = lambda row: True
         self.new("--go")
         self.assertIn("new-main", self.rows())
+
+    def test_a_name_the_board_or_a_runtime_folder_has_is_not_taken_over(self):
+        mailbox = self.state / "seats/new-main"
+        mailbox.mkdir(parents=True)
+        self.assertIn("is not new", self.new("--go", code=2))
+        mailbox.rmdir()
+        self.runtime.mkdir()
+        (self.runtime / "harness.json").write_text('{"own": ["kept"]}')
+        self.assertIn("is not new", self.new("--go", code=2))
+        self.assertEqual((self.runtime / "harness.json").read_text(), '{"own": ["kept"]}')
+        self.assertEqual((self.map.read_bytes(), self.starts), (self.before, []))
+
+    def test_a_second_command_that_waited_leaves_the_finished_seat_alone(self):
+        def meanwhile(account):
+            doc = json.loads(self.before)
+            doc["seats"]["new-main"] = {"model": "the first one's"}
+            self.map.write_text(json.dumps(doc))
+            return ""
+        with patch.object(base.MOVE, "meter", meanwhile):
+            self.assertIn("in the seat map already", self.new("--go", code=2))
+        self.assertEqual((self.rows()["new-main"], self.starts), ({"model": "the first one's"}, []))
+
+    def test_no_signal_cuts_it_in_two(self):
+        ignored = []
+        with patch.object(NEW.signal, "signal", lambda name, what: ignored.append((name, what, self.map.read_bytes() == self.before))):
+            self.new("--go")
+        signals = NEW.signal
+        self.assertEqual(ignored, [(name, signals.SIG_IGN, True) for name in (signals.SIGHUP, signals.SIGTERM, signals.SIGINT)])
+
+    def test_what_could_not_be_taken_back_is_said(self):
+        self.comes_up, real = lambda row: False, self.run_command
+        def stuck(*argv, **kw):
+            done = real(*argv, **kw)
+            if argv[:2] == ("seat", "down") and self.calls.count(argv) > 1:
+                done.returncode = 1
+            return done
+        with patch.object(base.MOVE, "run", stuck):
+            self.assertIn("LEFT OVER: its pane may still run", self.new("--go", code=1))
+        self.assertNotIn("new-main", self.rows())
 
 
 if __name__ == "__main__":

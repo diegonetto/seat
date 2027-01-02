@@ -4,6 +4,7 @@ import base64
 import importlib.machinery
 import importlib.util
 import contextlib
+import fcntl
 from datetime import datetime, timedelta
 import io
 import json
@@ -445,6 +446,40 @@ class PaneDoorTest(unittest.TestCase):
         plan = self.run_door("plan").stdout
         for port, seat in enumerate(("one-new", "two-new", "three-new"), first):
             self.assertIn(f":{port}/{seat}/", plan)
+        self.assertEqual(self.run_door("down").returncode, 0)
+
+    def test_the_door_of_a_seat_that_left_the_map_is_closed(self):
+        calls = self.root / "tmux.log"
+        write_exec(self.bin / "tmux", f"""\
+            #!/bin/sh
+            printf '%s ' "$@" >> {calls}; echo >> {calls}
+            printf '%s\\n' '%7'
+        """)
+        self.run_door("up")
+        pids = json.loads((self.state / "pids.json").read_text())
+        self.seats("glm-main")
+        calls.write_text("")
+        self.assertEqual(self.run_door("up", "glm-main").returncode, 0)
+        self.assertNotIn("kill-session", calls.read_text())  # one seat's `up` looks at that seat
+        result = self.run_door("up")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("grok-main  stopped: it is not on the seat map", result.stderr)
+        self.assertIn("kill-session -t =door-grok-main", calls.read_text())
+        self.assertNotIn("kill-session -t =door-glm-main", calls.read_text())
+        self.assertFalse(DOOR.pid_is_door(pids["grok-main"]["pid"], "grok-main"))
+        left = json.loads((self.state / "pids.json").read_text())
+        self.assertEqual((set(left) - {"root"}, left["glm-main"]), ({"glm-main"}, pids["glm-main"]))
+        self.assertEqual(self.run_door("down").returncode, 0)
+
+    def test_a_second_up_waits_for_the_first(self):
+        with (self.state / "up.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            second = subprocess.Popen([str(ROOT / "scripts" / "pane-door"), "up"], env=self.env,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                second.wait(1.5)
+            self.assertFalse((self.state / "pids.json").exists())
+        self.assertEqual(second.wait(20), 0)
         self.assertEqual(self.run_door("down").returncode, 0)
 
     def test_a_broken_port_file_stops_before_a_number_is_given_twice(self):

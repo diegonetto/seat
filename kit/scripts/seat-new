@@ -7,9 +7,10 @@ runtime folder, its row in docket's seat map, its pane and chat. The launch is m
 at every start; its page in the browser makes itself (pane-door). Then it is proved as a move is: the process's own
 login, and the hub's word for the model.
 
-It refuses, with nothing changed, a name the map has, a folder that is not there, and what launches.json does not hold.
-When the seat does not come up its row goes again, so docket names no seat that does not run; the board keeps its
-place, and the same command may be tried again.
+It refuses, with nothing changed, a name the map or the board has (a mailbox, a seat of before), a folder that is not
+there, and what launches.json does not hold. When the seat does not come up its pane is stopped and its row goes again,
+so docket names no seat that does not run. Its place on the board stays, marked by `seat-new.json` in its runtime folder,
+and the same command may be tried again.
 """
 import argparse
 import datetime
@@ -18,6 +19,7 @@ import importlib.util
 import json
 import re
 import shutil
+import signal
 import sys
 from pathlib import Path
 
@@ -27,7 +29,9 @@ LOADER = importlib.machinery.SourceFileLoader("seat_move", str(KIT / "seat-move"
 MOVE = importlib.util.module_from_spec(importlib.util.spec_from_loader("seat_move", LOADER))
 LOADER.exec_module(MOVE)
 ROLE, Refused, say = MOVE.ROLE, MOVE.Refused, MOVE.say
-NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
+NAME = re.compile(r"[a-z0-9][a-z0-9-]*")  # no dot: tmux writes another sign for it, and the seat's page finds no pane
+TAKEN = ("root", "redirect", "terminals")  # pane-door's own
+HALF = "seat-new.json"
 
 
 def runtimes():
@@ -35,12 +39,25 @@ def runtimes():
     return Path(MOVE.os.environ.get("SEAT_RUNTIMES") or home / "Projects/.seat-runtimes")
 
 
+def state():
+    return Path(MOVE.os.environ.get("SEAT_ROLE_HOME") or Path.home()) / ".local/share/seat"
+
+
+def board():
+    return Path(MOVE.os.environ.get("SEAT_ROOT") or state())
+
+
 def checked(seat, row):
     """The seat's launch, or Refused. Nothing is written here."""
-    if not NAME.fullmatch(seat):
-        raise Refused(f"{seat} is no name for a seat: small letters, digits, . _ -")
+    if not NAME.fullmatch(seat) or seat in TAKEN:
+        raise Refused(f"{seat} is no name for a seat: small letters, digits and -, and none of {', '.join(TAKEN)}")
     if seat in ROLE.seat_map():
         raise Refused(f"{seat} is in the seat map already: seat-move changes it")
+    runtime = runtimes() / seat
+    if not (runtime / HALF).exists():
+        for path in (board() / "seats" / seat, runtime / "harness.json"):
+            if path.exists():
+                raise Refused(f"{seat} is not new: {path} is there. Choose another name")
     if not Path(row["cwd"]).is_absolute():
         raise Refused("the folder needs its whole path")
     plans = ROLE.launches(runtimes())
@@ -62,34 +79,56 @@ def rows(change):
 
 def place(seat, row, made):
     """The seat's place on the board and its runtime folder. Both may stand from a try before."""
+    runtime = runtimes() / seat
+    runtime.mkdir(mode=0o700, exist_ok=True)
+    ROLE.atomic_write(runtime / HALF, {"why": "seat-new began this seat and has not proved it"})
     done = MOVE.run("seat", "register", "--seat", seat, "--cwd", row["cwd"], "--mail-limit", "8760h", "--",
                     str(KIT / "seat-sit"), seat)
     if done.returncode:
         raise Refused("the board did not take it: " + done.stderr.strip()[-200:])
-    runtime = runtimes() / seat
-    runtime.mkdir(mode=0o700, exist_ok=True)
     ROLE.atomic_write(runtime / "harness.json", made)
     if row["harness"] == "codex":
         MOVE.trust(row["cwd"])
 
 
+def undo(seat, why):
+    """Pane first, then the row, then its page: whatever fails on the way, the rest is done and it is said."""
+    left = []
+    try:
+        stopped = MOVE.run("seat", "down", seat).returncode == 0
+    except Exception:
+        stopped = False
+    if not stopped:
+        left.append(f"its pane may still run: `seat down {seat}`")
+    try:
+        rows(lambda seats: seats.pop(seat, None))
+    except Exception as error:
+        left.append(f"its row is still in the seat map ({error!r}): take it out")
+    try:
+        MOVE.run("systemctl", "--user", "reload", "--no-block", "pane-door.service")
+    except Exception as error:
+        left.append(f"its page was not closed ({error!r}): `pane-door up`")
+    say(f"NOT MADE: {why}. " + ("LEFT OVER: " + "; ".join(left) if left else "Its row is out of the seat map again."))
+    return 1
+
+
 def go(seat, row, made, mover):
+    # From here to the end the seat is half made: who asked may go, the making goes on, or is taken back.
+    for name in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        signal.signal(name, signal.SIG_IGN)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     place(seat, row, made)
     shutil.copy2(MOVE.map_file(), MOVE.map_file().with_name(f"seats.json.bak-{stamp}-{seat}"))
-    rows(lambda seats: seats.update({seat: row}))
-    move = None
     try:
+        rows(lambda seats: seats.update({seat: row}))
         move = MOVE.Move(seat, {})  # reads the row back: docket's own word on it
         move.wake.memory_guard()
         why = move.start() or move.proof(row)
     except Exception as error:  # whatever it was, no row stays for a seat that does not run
         why = error.value.get("reason") if isinstance(error, ROLE.Result) else repr(error)
     if why:
-        rows(lambda seats: seats.pop(seat, None))
-        MOVE.run("seat", "down", seat)
-        say(f"NOT MADE: {why}. Its row is out of the seat map again.")
-        return 1
+        return undo(seat, why)
+    (runtimes() / seat / HALF).unlink(missing_ok=True)
     move.log(row)
     move.greet(row, mover)
     move.tell(f"{seat} is a new seat: {MOVE.line(row)}, in {row['cwd']}.", mover)
@@ -113,19 +152,19 @@ def main(args):
     row = {"tenant": asked.tenant, "account": asked.account, "model": asked.model, "name": asked.name or asked.seat,
            "harness": asked.harness, "effort": asked.effort, "cwd": asked.cwd}
     try:
-        made = checked(asked.seat, row)
+        checked(asked.seat, row)
         print(f"{asked.seat}, {row['name']}: {MOVE.line(row)}, in {row['cwd']}")
         print(MOVE.meter(row["account"]))
         if not asked.go:
             print("nothing was done: say --go")
             return 0
-        state = Path(MOVE.os.environ.get("SEAT_ROLE_HOME") or Path.home()) / ".local/share/seat"
-        with (state / "role-wake.lock").open("a") as lock:
+        with (state() / "role-wake.lock").open("a") as lock:
             try:
                 ROLE.fcntl.flock(lock, ROLE.fcntl.LOCK_EX | ROLE.fcntl.LOCK_NB)
             except BlockingIOError:
                 raise Refused("another seat is being started this moment") from None
-            return go(asked.seat, row, made, asked.mover)
+            # Again, now that nobody else writes: the same command may have run to its end meanwhile.
+            return go(asked.seat, row, checked(asked.seat, row), asked.mover)
     except Refused as refused:
         print(f"refused: {refused}", file=sys.stderr)
     except ROLE.Result as result:

@@ -914,10 +914,31 @@ def cmd_check() -> None:
     raise SystemExit(code)
 
 
+def close_gone(names: list[str]) -> None:
+    # The door of a seat that left the map. Once its pane is gone, its session shows the
+    # next window of the swarm: another seat's, and whoever types there types into it.
+    pids = load_pids()
+    gone = [seat for seat in pids if seat not in names and seat not in (ROOT_NAME, "redirect")]
+    for seat in gone:
+        known = pids.pop(seat)
+        if not isinstance(known, dict) or not isinstance(known.get("pid"), int):
+            continue
+        if pid_is_door(known["pid"], seat):
+            stop_pid(known["pid"])
+        socket = known.get("socket") if isinstance(known.get("socket"), str) else record_socket(seat)
+        if socket:
+            drop_door_session(socket, seat)
+        print(f"{seat}  stopped: it is not on the seat map", file=sys.stderr)
+    if gone:
+        save_pids(pids)
+
+
 def cmd_up(argv: list[str]) -> None:
     binary = require_ttyd()
     vendor = require_vendor()
     names, wanted = resolve_wanted(argv)
+    if not argv:
+        close_gone(names)
     rows = describe(names, wanted, binary, vendor, write=True, root=not argv)
     keep_ports()
     pids = load_pids()

@@ -195,6 +195,8 @@ class Move:
                 if found != flavor:
                     return f"it runs on {found}, not {row['harness']}"
                 if session.get("model") == row["model"]:
+                    if not plan.get("proof"):
+                        say(f"launches.json has no `proof` for {row['account']}: nobody looked whose login it runs on")
                     return None
                 why = f"its chat says {session.get('model')}, not {row['model']}"
             time.sleep(2)
