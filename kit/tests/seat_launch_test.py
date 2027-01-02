@@ -557,6 +557,18 @@ class HoldTest(PaneCase):
                       f"now: {time.time()})")
         return pane
 
+    def test_a_start_moves_the_seats_door(self):
+        log = self.root / "systemctl.log"
+        write_exec(self.bin / "systemctl", f"""\
+            #!/bin/sh
+            echo "$*" >>{log}
+            exit 1
+            """)
+        self.runs_through()
+        self.assertFalse(log.exists())
+        self.runs_through("SEAT_DOOR_UNIT=pane-door.service")
+        self.assertEqual(log.read_text(), "--user reload --no-block pane-door.service\n")
+
     def test_ten_starts_run_five_times_and_send_one_mail(self):
         for _ in range(5):
             self.runs_through()

@@ -14,6 +14,8 @@ After=seat-gallery.service network-online.target
 Type=oneshot
 RemainAfterExit=yes
 KillMode=process
+# One that hangs must not keep the next ones waiting.
+TimeoutStartSec=120
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 WorkingDirectory=%h/Projects
 ExecStart=%h/Projects/seat/kit/scripts/pane-door up

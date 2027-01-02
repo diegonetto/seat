@@ -510,7 +510,24 @@ class PaneDoorTest(unittest.TestCase):
         self.assertEqual(doors["grok-main"]["route"], "ok")
         self.run_door("up")
         self.assertEqual(len(puts), 1, "nothing to add, nothing put")
+        # A seat with no pane has no door to lead to.
+        self.seats("glm-main", "grok-main", "opus-main")
+        self.assertIn("opus-main: /opus-main/ has no tunnel route", self.run_door("up").stderr)
+        self.assertEqual(len(puts), 1)
         self.assertEqual(self.run_door("down").returncode, 0)
+
+    def test_a_token_file_with_more_in_it_is_never_quoted(self):
+        puts = self.cloud(self.routes(glm_main=7701)["config"]["ingress"])
+        (self.root / "api-token").write_text("# mine\nsecret123\n")
+        result = self.run_door("up")
+        self.assertEqual((result.returncode, puts), (0, []))
+        self.assertIn("is not one token", result.stderr)
+        self.assertNotIn("secret123", result.stdout + result.stderr)
+        self.assertEqual(self.run_door("down").returncode, 0)
+
+    def test_the_unit_reloads_by_up(self):
+        unit = (ROOT / "systemd" / "pane-door.service").read_text()
+        self.assertRegex(unit, r"(?m)^ExecReload=\S+/pane-door up$")
 
     def test_check_passes_when_the_routes_match(self):
         # Another tunnel's config answers first; a retired seat's route is no fault.

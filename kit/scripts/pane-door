@@ -187,6 +187,17 @@ def ports_path() -> Path:
     return state_dir() / "ports.json"
 
 
+@contextlib.contextmanager
+def one_at_a_time():
+    # Two at once could give one port to two seats, or lose each other's route.
+    import fcntl
+
+    state_dir().mkdir(parents=True, mode=0o700, exist_ok=True)
+    with (state_dir() / "up.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def give_ports(names: list[str]) -> None:
     # Into DOOR_PORTS: the kept ones, then the next number for each seat with none.
     # A file that does not read stops here; guessing would hand a port out twice.
@@ -848,20 +859,23 @@ def add_routes(seats: list[str], token: str) -> list[str]:
     return [f"{rule['path']} has a tunnel route now" for rule in new]
 
 
-def mend_tunnel(names: list[str]) -> tuple[list[str], dict[str, str]]:
-    # What check_tunnel says, after the missing routes were added. Without the API
-    # token's file nothing is tried, and the missing ones are only named.
+def mend_tunnel(names: list[str], open_now: set[str]) -> tuple[list[str], dict[str, str]]:
+    # What check_tunnel says, after the missing routes of the doors that are open
+    # were added. Without the API token's file nothing is tried.
     _code, lines, routes = check_tunnel(names)
-    missing = [seat for seat, word in routes.items() if word == "missing"]
+    missing = [seat for seat, word in routes.items() if word == "missing" and seat in open_now]
     key = config_file("PANE_DOOR_API_TOKEN", "api-token")
     if not missing or not key.is_file():
         return lines, routes
     try:
-        added = add_routes(missing, key.read_text().strip())
+        token = key.read_text().strip()
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", token):
+            raise ValueError(f"{key} is not one token")  # an error from below would quote it
+        added = add_routes(missing, token)
     except Exception as err:
         return [*lines, f"the routes could not be added: {err}"], routes
     until = time.monotonic() + 15
-    while "missing" in routes.values() and time.monotonic() < until:
+    while any(routes.get(seat) == "missing" for seat in missing) and time.monotonic() < until:
         time.sleep(0.5)  # cloudflared takes a new config in by itself
         _code, lines, routes = check_tunnel(names)
     return [*added, *lines], routes
@@ -908,6 +922,7 @@ def cmd_up(argv: list[str]) -> None:
     keep_ports()
     pids = load_pids()
     started = 0
+    opened = set()
     for row in rows:
         print_row(row)
         if row.get("skip") or row.get("root"):
@@ -927,6 +942,7 @@ def cmd_up(argv: list[str]) -> None:
             )
             if alive and identity and known.get("port") == row["port"]:
                 started += 1
+                opened.add(seat)
                 continue
             if alive:
                 os.kill(pid, signal.SIGTERM)
@@ -956,6 +972,7 @@ def cmd_up(argv: list[str]) -> None:
         pids[seat] = record
         save_pids(pids)
         started += 1
+        opened.add(seat)
     if not argv:
         if ensure_grid(names):
             started += 1
@@ -964,7 +981,7 @@ def cmd_up(argv: list[str]) -> None:
     if not argv:
         # The doors are up; what the tunnel says about them never fails this command.
         try:
-            lines, routes = mend_tunnel(names)
+            lines, routes = mend_tunnel(names, opened)
         except Exception as err:
             lines, routes = [f"tunnel check failed: {err}"], {}
         save_doors(rows, routes)
@@ -1006,11 +1023,13 @@ def main(argv: list[str]) -> None:
         raise SystemExit(0 if argv else 2)
     command, rest = argv[0], argv[1:]
     if command == "up":
-        cmd_up(rest)
+        with one_at_a_time():
+            cmd_up(rest)
     elif command == "down":
         if rest:
             fail("down takes no seat names")
-        cmd_down()
+        with one_at_a_time():
+            cmd_down()
     elif command == "plan":
         cmd_plan(rest)
     elif command == "ingress":
