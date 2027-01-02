@@ -82,7 +82,7 @@ fn first_line(text: &str) -> String {
 
 /// Mail the alarm seat; an absent or empty `alarm-seat` mails nobody.
 fn mail(root: &Path, body: &str) -> Result<()> {
-    if let Some(to) = alarm::alarm_seat(root) {
+    if let Some(to) = alarm::alarm_seat(root)? {
         crate::verbs::send(root, Some(alarm::SEAT), &to, body, None)?;
     }
     Ok(())
@@ -123,7 +123,7 @@ fn report_locked(
     cause: Option<String>,
     now: DateTime<Utc>,
 ) -> Result<bool> {
-    if alarm::alarm_seat(root).is_none() {
+    if alarm::alarm_seat(root)?.is_none() {
         return Ok(true); // the log line is the whole alarm
     }
     settle_locked(root, now)?;
@@ -231,16 +231,16 @@ fn summary(root: &Path, open: &Incident, over: bool) -> String {
             }
         }
     }
-    let standing: Vec<String> = alarm::standing(root)
-        .intersection(&open.causes)
-        .cloned()
-        .collect();
-    if !standing.is_empty() {
-        body += &format!("\nStill so: {}.", standing.join(", "));
-    } else if !open.causes.is_empty() {
-        body += "\nThe seats among them are well again.";
+    if open.causes.is_empty() {
+        return body;
     }
-    body
+    body + &match alarm::standing(root) {
+        None => "\nWhether the seats among them are well again could not be read.".to_string(),
+        Some(now) => match now.intersection(&open.causes).cloned().collect::<Vec<_>>() {
+            still if still.is_empty() => "\nThe seats among them are well again.".to_string(),
+            still => format!("\nStill so: {}.", still.join(", ")),
+        },
+    }
 }
 
 #[cfg(test)]
@@ -469,6 +469,39 @@ mod tests {
         settle_locked(&root, at(24)).unwrap();
         let close = mails(&root).pop().unwrap();
         assert!(close.contains("came 2 more:\n"), "{close}");
+    }
+
+    /// A name that does not read is not "nobody": what is held stays, a
+    /// closing mail that fails is logged, and who reports hears of it.
+    #[test]
+    fn an_alarm_seat_that_does_not_read_loses_no_alarm() {
+        let root = board();
+        let at = |n| start() + minutes(n);
+        for n in [0, 7, 14] {
+            report_locked(&root, &format!("alarm {n}"), None, at(n)).unwrap();
+        }
+        let file = root.join("alarm-seat");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        settle_locked(&root, at(15)).unwrap();
+        assert_eq!(held(&root).len(), 2);
+        settle_locked(&root, at(24)).unwrap();
+        let log = std::fs::read_to_string(root.join("dispatch.log")).unwrap();
+        assert_eq!(log.matches("alarm-post-failed").count(), 2, "{log}");
+        assert!(cmd_alarm(&root, "told to nobody", None).is_err());
+        assert_eq!(mails(&root), ["alarm 0"]);
+    }
+
+    #[test]
+    fn causes_that_do_not_read_are_not_called_well() {
+        let root = board();
+        for name in ["a", "b"] {
+            alarm::fire(&root, Some(name), alarm::NO_ANSWER, "silent").unwrap();
+        }
+        std::fs::write(root.join("dispatch-alarms.json"), "{").unwrap();
+        settle_locked(&root, Utc::now() + minutes(11)).unwrap();
+        let close = mails(&root).pop().unwrap();
+        assert!(close.ends_with("could not be read."), "{close}");
     }
 
     /// A mail waits for the sender's own lock; the scan goes on meanwhile.

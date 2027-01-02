@@ -265,7 +265,8 @@ pub(crate) fn direct_text(d: &ReceivedDirect) -> String {
     )
 }
 
-/// One line to `<root>/dispatch.log`.
+/// One line to `<root>/dispatch.log`, in one write: threads and other
+/// processes write theirs at the same moment.
 pub(crate) fn log_line(root: &Path, kind: &str, seat: &str, rest: &str) {
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -273,7 +274,8 @@ pub(crate) fn log_line(root: &Path, kind: &str, seat: &str, rest: &str) {
         .append(true)
         .open(root.join(LOG_FILE))
     {
-        let _ = writeln!(f, "{} {kind} seat={seat} {rest}", seat::now_ts());
+        let line = format!("{} {kind} seat={seat} {rest}\n", seat::now_ts());
+        let _ = f.write_all(line.as_bytes());
     }
 }
 

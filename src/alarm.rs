@@ -63,11 +63,10 @@ fn store(root: &Path, fired: &Fired) -> Result<()> {
 
 /// The seat alarms are mailed to: the first line of
 /// `<root>/alarm-seat`, trimmed. An absent or empty file means the
-/// alarm is the log line only.
-pub(crate) fn alarm_seat(root: &Path) -> Option<String> {
+/// alarm is the log line only; one that cannot be read is an error, for
+/// it may well name a seat.
+pub(crate) fn alarm_seat(root: &Path) -> Result<Option<String>> {
     crate::webhook::private_line(&root.join(ALARM_SEAT_FILE))
-        .ok()
-        .flatten()
 }
 
 /// Fire once per cause: the first occurrence writes one `alarm` log
@@ -102,9 +101,11 @@ pub(crate) fn fire(root: &Path, seat: Option<&str>, cause: &str, detail: &str) -
     Ok(())
 }
 
-/// The causes that stand now.
-pub(crate) fn standing(root: &Path) -> BTreeSet<String> {
-    load(root).causes
+/// The causes that stand now, or None when the record does not read.
+pub(crate) fn standing(root: &Path) -> Option<BTreeSet<String>> {
+    let bytes = std::fs::read(root.join(STATE_FILE)).ok()?;
+    let fired: Fired = serde_json::from_slice(&bytes).ok()?;
+    Some(fired.causes)
 }
 
 /// The condition cleared: a future occurrence may alarm again.
