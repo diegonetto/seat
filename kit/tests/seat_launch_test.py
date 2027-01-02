@@ -572,8 +572,8 @@ class HoldTest(PaneCase):
         self.assertEqual(len(json.loads(self.starts.read_text())), 10)
         mails = self.sent()
         self.assertEqual(len(mails), 1, mails)
-        self.assertTrue(mails[0].startswith(f"[] send --from sb-watch alarm Seat {self.SEAT} "), mails[0])
-        self.assertRegex(mails[0], r"started 6 times in 30 minutes.* will start at \d+:\d\d [AP]M .*Enter")
+        self.assertTrue(mails[0].startswith(f"[] alarm Seat {self.SEAT} "), mails[0])
+        self.assertRegex(mails[0], r"started 6 times in 30 minutes.* is held until \d+:\d\d [AP]M .*Enter")
 
     def test_starts_older_than_the_window_are_forgotten(self):
         for _ in range(5):

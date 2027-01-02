@@ -52,7 +52,7 @@ pub(crate) const QUEUED_CHUNK: usize = 1000;
 
 /// The worker's queued-state poll backoff (5 s doubling to 5 min in
 /// production; tests pass something tiny).
-const PROD_WAITS: Waits = Waits {
+pub(crate) const PROD_WAITS: Waits = Waits {
     first: Duration::from_secs(5),
     max: Duration::from_secs(5 * 60),
 };
@@ -620,6 +620,7 @@ pub(crate) fn run(root: &Path, once: bool, stop: &Arc<AtomicBool>, waits: Waits)
     }
     let live: Arc<Mutex<BTreeMap<String, std::thread::JoinHandle<()>>>> =
         Arc::new(Mutex::new(BTreeMap::new()));
+    let mut settling: Option<std::thread::JoinHandle<()>> = None;
     loop {
         // Reap finished workers; a seat whose worker still runs is
         // never spawned twice (the worker itself stays responsive).
@@ -681,6 +682,14 @@ pub(crate) fn run(root: &Path, once: bool, stop: &Arc<AtomicBool>, waits: Waits)
                 live.lock().unwrap().insert(seat, h);
             }
         }
+        if crate::incident::is_open(root) && settling.as_ref().is_none_or(|h| h.is_finished()) {
+            let r = root.to_path_buf();
+            settling = Some(std::thread::spawn(move || {
+                if let Err(e) = crate::incident::settle(&r) {
+                    log_line(&r, "failure", "board", &format!("incident: {e}"));
+                }
+            }));
+        }
         // The heartbeat: every pass, `--once` included. A failed
         // write never stops the loop and is not logged — the stale
         // heartbeat is the report.
@@ -690,6 +699,9 @@ pub(crate) fn run(root: &Path, once: bool, stop: &Arc<AtomicBool>, waits: Waits)
         );
         if once {
             stop.store(true, Ordering::SeqCst); // workers finish this pass, then stop
+            if let Some(h) = settling.take() {
+                let _ = h.join();
+            }
             break;
         }
         if stop.load(Ordering::SeqCst) {

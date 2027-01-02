@@ -6,6 +6,11 @@ Notable changes to this crate. Versions follow semantic versioning.
 
 ### Changed
 
+- One incident is one mail. A machine out of memory fires ten alarms in
+  three minutes; the first is mailed at once, the rest go in one mail
+  after ten quiet minutes, or every fifteen while they keep coming, with
+  what still stands. New: `seat alarm TEXT`, by which `unit-failed` and
+  `seat-supervise` report into the same mail.
 - A seat's page in the browser makes itself and stays right. `pane-door up`
   gives a new seat the next port and adds its route to the tmux tunnel, where
   a token that may is at hand; every start of a seat reloads

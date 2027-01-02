@@ -9,6 +9,7 @@ mod dstate;
 mod error;
 mod hub;
 mod identity;
+mod incident;
 mod msg;
 mod seat;
 mod session;
@@ -74,6 +75,10 @@ enum Command {
         #[arg(long, value_name = "ID", num_args = 1.., conflicts_with = "lease")]
         done: Vec<String>,
     },
+    /// Report a failure to the seat named in `alarm-seat`, as `sb-watch`.
+    /// The first is mailed at once; those that follow it closely go in
+    /// one later mail
+    Alarm { text: String },
     /// Take your own question off the owner's unread mail: he answered it
     /// in your chat. Only mail you sent to `inbox` is moved, and it stays
     /// where it was in the chat
@@ -200,6 +205,7 @@ fn dispatch(root: &Path, cmd: Command, session: Option<&str>) -> error::Result<(
                 drain::drain(root, &seat, &mut out)
             }
         }
+        Command::Alarm { text } => incident::cmd_alarm(root, &text, session),
         Command::Settle { ids, from } => {
             let door = std::env::var(identity::SENDER_ENV).ok();
             let from = identity::named_by_door(root, from, session, door);

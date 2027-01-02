@@ -158,6 +158,13 @@ impl Flock {
             .ok_or_else(|| SeatError::DispatchBusy(dispatch_lock_path(root)))
     }
 
+    /// The lock on the board's open incident, held for one small read,
+    /// mail and write. `None` after `wait`, or at once without one.
+    pub fn incident(root: &Path, wait: Option<Duration>) -> Result<Option<Self>> {
+        let wait = wait.map_or(Wait::Never, Wait::For);
+        Self::take(&root.join("alarm-incident.lock"), wait)
+    }
+
     /// The metadata lock, blocking until acquired.
     fn meta(dir: &Path) -> Result<Self> {
         Self::take(&meta_lock_path(dir), Wait::Forever)?

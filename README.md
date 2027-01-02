@@ -55,6 +55,7 @@ seat send [--from <from>] <to> <body>
 seat read --seat <name> [--lease | --done <ID>...]
 seat done <ID>...
 seat settle [--from <from>] <ID>...
+seat alarm <text>
 seat dispatch [--once]
 seat up [name...]
 seat down [name...]
@@ -365,6 +366,15 @@ session), `hub-auth` (the hub refuses auth — board-wide), and
 in `<root>/dispatch-alarms.json`; a successful hub response clears
 `no-answer` and `hub-auth` even when it reports the session inactive.
 
+One incident is one mail. The first alarm is mailed at once; those that
+follow it are held, and one mail names them all when ten minutes brought
+no new one, with the causes that still stand. While they keep coming it
+goes every fifteen minutes, and the last one says that it ended. An
+alarm that stays alone gets no second mail. The dispatcher sends these
+mails; while it is down they wait for it. `seat alarm TEXT` brings a failure of anything else on the machine
+into the same mail, as `unit-failed` does; a held one keeps its first
+line, and `<root>/dispatch.log` has every alarm.
+
 ### The mail watchdog
 
 Alarms ride the dispatcher they watch, so a hung dispatcher says
@@ -474,6 +484,8 @@ empty.
                               done (the ack trace: done seat=<seat>
                               id=<id> by=<--seat or unknown>)
 <root>/dispatch-alarms.json   the latched alarm causes
+<root>/alarm-incident.json    the open incident: its last mail, its last
+                              alarm, and the alarms held since
 <root>/hapi-sessions.json     seat → hapi session bindings (seat-role)
 <root>/dispatch-heartbeat     one timestamp per dispatcher pass (watchdog fact)
 <root>/watchdog-state.json    the watchdog's restart record for the one

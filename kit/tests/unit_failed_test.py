@@ -26,7 +26,8 @@ here = Path(__file__).resolve()
 with open(here.parent / "calls.jsonl", "a") as log:
     log.write(json.dumps([here.name, *sys.argv[1:]]) + chr(10))
 canned = json.loads(os.environ["STUBS"])
-out, code = canned.get(" ".join([here.name, *sys.argv[1:3]]), ["", 0])
+words = [here.name, *sys.argv[1:3]]
+out, code = canned.get(" ".join(words)) or canned.get(" ".join(words[:2])) or ["", 0]
 print(out)
 sys.exit(code)
 """
@@ -74,7 +75,7 @@ class UnitFailedTest(unittest.TestCase):
     def test_a_failure_mails_the_alarm_seat_once(self):
         self.run_script("notify", UNIT)
         [mail] = self.calls("seat")
-        self.assertEqual(mail[:-1], ["seat", "send", "--from", "sb-watch", "fable-main"])
+        self.assertEqual(mail[:-1], ["seat", "alarm"])
         head, *lines, more = mail[-1].split("\n")
         self.assertRegex(
             head, rf"^{UNIT} failed \(exit-code\) at (1[0-2]|[1-9]):[0-5]\d [AP]M$")
@@ -132,8 +133,8 @@ class UnitFailedTest(unittest.TestCase):
         self.assertEqual(len(self.calls("seat")), 1)
 
     def test_a_failed_send_exits_0_and_opens_no_window(self):
-        self.stubs["seat send --from"] = ["", 1]
-        self.assertIn("seat send exited 1", self.run_script("notify", UNIT))
+        self.stubs["seat alarm"] = ["", 1]
+        self.assertIn("seat alarm exited 1", self.run_script("notify", UNIT))
         self.assertFalse(self.state.exists())
 
     def test_an_error_inside_the_handler_exits_0(self):

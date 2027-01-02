@@ -120,15 +120,14 @@ def mail_hold(runtime, text):
     """One mail to the alarm seat, at most one per seat in 6 hours."""
     record = runtime / "hold-mail.json"
     now = time.time()
-    to = alarm_seat()
-    if not to or recent(record, now, MAIL_COOLDOWN):
+    if not alarm_seat() or recent(record, now, MAIL_COOLDOWN):
         return
     # Recorded first: a pane killed in the middle of the send, or a send that
     # timed out, may have mailed. Only a send known to have failed is tried again.
     write_json(record, [now])
     env = {k: v for k, v in os.environ.items() if k != "HAPI_SESSION_ID"}
     try:
-        code = subprocess.run(["seat", "send", "--from", "sb-watch", to, text], env=env,
+        code = subprocess.run(["seat", "alarm", text], env=env,
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL,
                               timeout=env_number("SEAT_HOLD_MAIL_TIMEOUT", 30)).returncode
@@ -182,8 +181,8 @@ def hold(seat, runtime):
     say(f"{seat} was started {count}, so this start waits {minutes(wait)}, "
         f"until {clock}. Press Enter to start it now.")
     try:
-        mail_hold(runtime, f"Seat {seat} was started {count}. It is held and will start at "
-                           f"{clock}. Enter in its pane starts it now.")
+        mail_hold(runtime, f"Seat {seat} was started {count}. Its start is held until {clock}, "
+                           "or until Enter is pressed in its pane.")
     except Exception as error:  # a mail never stops a launch
         say(f"the mail about this hold failed: {error!r}")
     say("starting now" if wait_or_enter(deadline) else "the wait is over; starting")

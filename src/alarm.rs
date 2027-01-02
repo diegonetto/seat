@@ -6,7 +6,9 @@
 //! `hub-auth`, which is board-wide — and the fired set persists
 //! durably at `<root>/dispatch-alarms.json`, so a retry, a respawned
 //! worker and the next scan stay silent until the condition clears
-//! and returns. No deduplication beyond the listed causes.
+//! and returns. No deduplication beyond the listed causes. The mail of
+//! a new cause goes through `incident`: alarms that come close together
+//! are one mail at once and one that closes them.
 use crate::dispatch::QUEUED_CHUNK;
 use crate::dstate::{direct_key, key_base, log_line, store_state, DispatchState, Phase};
 use crate::error::Result;
@@ -42,7 +44,7 @@ pub(crate) const WEBHOOK_FAILING: &str = "webhook-failing";
 static LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Serialize, Deserialize, Default, Debug, Clone)]
-struct Fired {
+pub(crate) struct Fired {
     #[serde(default)]
     causes: BTreeSet<String>,
 }
@@ -62,18 +64,17 @@ fn store(root: &Path, fired: &Fired) -> Result<()> {
 /// The seat alarms are mailed to: the first line of
 /// `<root>/alarm-seat`, trimmed. An absent or empty file means the
 /// alarm is the log line only.
-fn alarm_seat(root: &Path) -> Option<String> {
+pub(crate) fn alarm_seat(root: &Path) -> Option<String> {
     crate::webhook::private_line(&root.join(ALARM_SEAT_FILE))
         .ok()
         .flatten()
 }
 
 /// Fire once per cause: the first occurrence writes one `alarm` log
-/// line and sends `seat <seat|board>: <cause>: <detail>` as one
-/// direct message from `sb-watch` to the seat named in
-/// `<root>/alarm-seat` (the silent library send — no printing, no
-/// `HAPI_SESSION_ID` into the identity rule); an absent or empty file
-/// leaves the log line as the whole alarm. Later occurrences are
+/// line and reports `seat <seat|board>: <cause>: <detail>` to the
+/// incident, which mails it from `sb-watch` to the seat named in
+/// `<root>/alarm-seat`; an absent or empty file leaves the log line as
+/// the whole alarm. Later occurrences are
 /// silent until `clear`. A failed send (the file names a seat that is
 /// not on the board) is logged and does not unlatch; a persistence
 /// failure is returned.
@@ -86,23 +87,24 @@ pub(crate) fn fire(root: &Path, seat: Option<&str>, cause: &str, detail: &str) -
     store(root, &fired)?;
     let who = seat.unwrap_or("board");
     log_line(root, "alarm", who, &format!("cause={cause} {detail}"));
-    if let Some(to) = alarm_seat(root) {
-        if let Err(e) = crate::verbs::send(
+    if let Err(e) = crate::incident::report(
+        root,
+        &format!("seat {who}: {cause}: {detail}"),
+        Some(key(seat, cause)),
+    ) {
+        log_line(
             root,
-            Some(SEAT),
-            &to,
-            &format!("seat {who}: {cause}: {detail}"),
-            None,
-        ) {
-            log_line(
-                root,
-                "alarm-post-failed",
-                who,
-                &format!("cause={cause} error={e}"),
-            );
-        }
+            "alarm-post-failed",
+            who,
+            &format!("cause={cause} error={e}"),
+        );
     }
     Ok(())
+}
+
+/// The causes that stand now.
+pub(crate) fn standing(root: &Path) -> BTreeSet<String> {
+    load(root).causes
 }
 
 /// The condition cleared: a future occurrence may alarm again.

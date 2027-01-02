@@ -780,8 +780,8 @@ fn fresh_work_wakes_a_backing_off_worker_at_once() {
     stop.store(true, Ordering::SeqCst);
 }
 
-/// The alarm bodies mailed to the seat named in `<root>/alarm-seat`
-/// (the watcher's unread inbox, oldest first).
+/// Every alarm reported, oldest first: the bodies mailed to the seat
+/// named in `<root>/alarm-seat`, then what the open incident holds.
 fn alarm_mail(root: &std::path::Path) -> Vec<String> {
     let to = std::fs::read_to_string(root.join("alarm-seat"))
         .unwrap()
@@ -791,6 +791,7 @@ fn alarm_mail(root: &std::path::Path) -> Vec<String> {
         .unwrap()
         .iter()
         .filter_map(|p| msg::read_msg(p).ok().map(|(_, b)| b))
+        .chain(crate::incident::held(root))
         .collect()
 }
 
@@ -873,6 +874,8 @@ fn undelivered_complete_output_through_recovery() {
     assert_undelivered_output(&root, &[detail], true);
     alarm::undelivered(&root, "opus", &delivered, &present).unwrap();
     assert_undelivered_output(&root, &[detail], false);
+    // A new incident: in the one still open the second would be held.
+    std::fs::remove_file(root.join("alarm-incident.json")).unwrap();
     alarm::undelivered(&root, "opus", &empty, &present).unwrap();
     assert_undelivered_output(&root, &[detail, detail], true);
 }

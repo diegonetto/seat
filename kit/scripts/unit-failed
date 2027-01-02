@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Mail the alarm seat when a user unit that a timer or path starts fails.
 
-`notify <unit>` is what `unit-failed@.service` runs: one `seat send` from
-`sb-watch` to the seat named in `<root>/alarm-seat`, at most once per unit
-per 6 hours, and none while the host stops. It always exits 0: a handler
+`notify <unit>` is what `unit-failed@.service` runs: one `seat alarm`, which
+mails the seat named in `<root>/alarm-seat` as `sb-watch`, at most once per
+unit per 6 hours, and none while the host stops. It always exits 0: a handler
 that failed would be one more failed unit.
 
 `install [--dry-run]` and `uninstall` place and remove the template and one
@@ -19,7 +19,6 @@ import sys
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-SENDER = "sb-watch"
 COOLDOWN = dt.timedelta(hours=6)
 LINES = 15
 WIDTH = 200
@@ -106,11 +105,10 @@ def notify(unit):
     to = alarm_seat()
     if not to:
         return log(f"{unit} failed; no alarm-seat is named, so no mail")
-    sent = subprocess.run(["seat", "send", "--from", SENDER, to, render(unit, now)],
-                          timeout=TIMEOUT_S)
+    sent = subprocess.run(["seat", "alarm", render(unit, now)], timeout=TIMEOUT_S)
     if sent.returncode:
-        return log(f"{unit} failed; seat send exited {sent.returncode}, not mailed")
-    log(f"{unit} failed; mailed {to}")
+        return log(f"{unit} failed; seat alarm exited {sent.returncode}, not mailed")
+    log(f"{unit} failed; {to} is told")
     state.parent.mkdir(parents=True, exist_ok=True)
     write_atomic(state, now.isoformat() + "\n")
 
