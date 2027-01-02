@@ -237,4 +237,8 @@ ARGV=("${LAUNCH[@]:NENV + 2}")
 if ! cd -- "$CWD"; then
   exit 1
 fi
+# The seat's page in the browser follows it to this pane. At a boot the unit is not up yet and opens every door itself.
+if [ -z "${SEAT_RUNTIMES:-}" ]; then
+  systemctl --user reload --no-block pane-door.service >/dev/null 2>&1 || true
+fi
 exec "$KIT/seat-supervise" "$SEAT" "$RUNTIME" "$TMUX_PANE" "${ARGV[@]}"

@@ -42,8 +42,8 @@ ROOT_NAME = "root"
 ROOT_PORT = 7700
 # Each seat's door port. The tmux tunnel's routes, kept in Cloudflare, name these
 # ports, so a seat keeps its own whoever joins or leaves the seat list. A port is
-# never given to a second seat: a retired seat's line stays, and a new seat takes
-# the next unused number.
+# never given to a second seat. These are the first ones; `up` gives a seat that
+# has none the next number and keeps it in ports.json.
 DOOR_PORTS = {
     "glm-main": 7701,  # retired
     "opus-main": 7702,
@@ -58,6 +58,7 @@ DOOR_PORTS = {
     "bll-main": 7711,
 }
 TUNNEL_HOST = "tmux.bll.dev"
+CLOUDFLARE = "https://api.cloudflare.com/client/v4"
 # cloudflared serves its live config on its metrics port, by default the first
 # free one of these. Each tunnel on the machine holds one.
 TUNNEL_CONFIGS = [f"http://127.0.0.1:{port}/config" for port in range(20241, 20246)]
@@ -178,11 +179,38 @@ def seat_names() -> list[str]:
         names.append(name)
     if not names:
         fail("seat map is empty")
+    give_ports(names)
     return names
 
 
-def with_door(names: list[str]) -> list[str]:
-    return [name for name in names if name in DOOR_PORTS]
+def ports_path() -> Path:
+    return state_dir() / "ports.json"
+
+
+def give_ports(names: list[str]) -> None:
+    # Into DOOR_PORTS: the kept ones, then the next number for each seat with none.
+    # A file that does not read stops here; guessing would hand a port out twice.
+    path = ports_path()
+    if path.exists():
+        try:
+            kept = json.loads(path.read_text())
+            if not all(SEAT_RE.fullmatch(seat) and type(port) is int for seat, port in kept.items()):
+                raise ValueError("it is not seats and ports")
+        except (OSError, ValueError, AttributeError) as err:
+            fail(f"cannot read {path}: {err}")
+        DOOR_PORTS.update(kept)
+    for name in names:
+        DOOR_PORTS.setdefault(name, max(DOOR_PORTS.values()) + 1)
+
+
+def keep_ports() -> None:
+    path = ports_path()
+    with contextlib.suppress(OSError, ValueError):
+        if json.loads(path.read_text()) == DOOR_PORTS:
+            return
+    tmp = path.with_name(f"ports.json.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(DOOR_PORTS, indent=2) + "\n")
+    tmp.replace(path)
 
 
 def newline_for(harness: str) -> tuple[tuple[int, ...], str]:
@@ -653,14 +681,11 @@ def describe(names: list[str], wanted: list[str], binary: Path, vendor: dict[str
     if write:
         pages.mkdir(parents=True, mode=0o700, exist_ok=True)
     if root:
-        rows.append(root_row(with_door(names), pages, write))
+        rows.append(root_row(names, pages, write))
     for seat in names:
         if seat not in wanted:
             continue
-        port = DOOR_PORTS.get(seat)
-        if port is None:
-            rows.append({"seat": seat, "port": None, "skip": "no door port in the map"})
-            continue
+        port = DOOR_PORTS[seat]
         target, reason = read_target(seat)
         if reason:
             rows.append({"seat": seat, "port": port, "skip": reason})
@@ -718,7 +743,7 @@ def cmd_ingress(argv: list[str]) -> None:
     print("# not applied. This prints the map and does not change DNS.")
     print("# The grid page is the root.")
     print("ingress:")
-    for seat in sorted(with_door(names), key=DOOR_PORTS.__getitem__):
+    for seat in sorted(names, key=DOOR_PORTS.__getitem__):
         print(f"  - hostname: {TUNNEL_HOST}")
         print(f"    path: '{ingress_path(seat)}'")
         print(f"    service: http://127.0.0.1:{DOOR_PORTS[seat]}")
@@ -769,7 +794,7 @@ def check_tunnel(names: list[str]) -> tuple[int, list[str], dict[str, str]]:
         return 2, [f"could not read a tunnel config with a {TUNNEL_HOST} rule"], {}
     lines = []
     routes = {}
-    for seat in with_door(names):
+    for seat in names:
         want = f"http://127.0.0.1:{DOOR_PORTS[seat]}"
         live = live_service(rules, f"/{seat}/")
         routes[seat] = "ok"
@@ -782,6 +807,64 @@ def check_tunnel(names: list[str]) -> tuple[int, list[str], dict[str, str]]:
     if lines:
         return 1, lines, routes
     return 0, ["tunnel routes match the doors"], routes
+
+
+def config_file(variable: str, name: str) -> Path:
+    return Path(os.environ.get(variable) or Path.home() / ".config" / "bll-tmux" / name)
+
+
+def cloudflare(url: str, token: str, body: dict | None = None) -> dict:
+    import urllib.request
+
+    request = urllib.request.Request(
+        url, None if body is None else json.dumps(body).encode(),
+        {"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+        method="GET" if body is None else "PUT")
+    with urllib.request.urlopen(request, timeout=20) as reply:
+        doc = json.loads(reply.read())
+    if doc.get("success") is not True:
+        raise ValueError(f"Cloudflare refused: {doc.get('errors')}")
+    return doc["result"]
+
+
+def add_routes(seats: list[str], token: str) -> list[str]:
+    # A rule for each seat that has none, put before the grid's and like it; every
+    # other rule stays as it is. The tunnel's own token names its account and its id.
+    import base64
+
+    line = config_file("PANE_DOOR_TUNNEL_ENV", "tunnel.env").read_text().split("TUNNEL_TOKEN=", 1)[1].split()[0]
+    tunnel = json.loads(base64.b64decode(line.strip("\"'") + "=="))
+    base = os.environ.get("PANE_DOOR_CLOUDFLARE", CLOUDFLARE)
+    url = f"{base}/accounts/{tunnel['a']}/cfd_tunnel/{tunnel['t']}/configurations"
+    config = cloudflare(url, token)["config"]
+    rules = config["ingress"]
+    mine = [rule for rule in rules if rule.get("hostname") == TUNNEL_HOST]
+    grid = next(i for i, rule in enumerate(rules) if rule.get("hostname") == TUNNEL_HOST and rule.get("path") == "^/$")
+    like = {key: value for key, value in rules[grid].items() if key != "id"}
+    new = [{**like, "path": ingress_path(seat), "service": f"http://127.0.0.1:{DOOR_PORTS[seat]}"}
+           for seat in seats if live_service(mine, f"/{seat}/") is None]
+    if new:
+        cloudflare(url, token, {"config": {**config, "ingress": [*rules[:grid], *new, *rules[grid:]]}})
+    return [f"{rule['path']} has a tunnel route now" for rule in new]
+
+
+def mend_tunnel(names: list[str]) -> tuple[list[str], dict[str, str]]:
+    # What check_tunnel says, after the missing routes were added. Without the API
+    # token's file nothing is tried, and the missing ones are only named.
+    _code, lines, routes = check_tunnel(names)
+    missing = [seat for seat, word in routes.items() if word == "missing"]
+    key = config_file("PANE_DOOR_API_TOKEN", "api-token")
+    if not missing or not key.is_file():
+        return lines, routes
+    try:
+        added = add_routes(missing, key.read_text().strip())
+    except Exception as err:
+        return [*lines, f"the routes could not be added: {err}"], routes
+    until = time.monotonic() + 15
+    while "missing" in routes.values() and time.monotonic() < until:
+        time.sleep(0.5)  # cloudflared takes a new config in by itself
+        _code, lines, routes = check_tunnel(names)
+    return [*added, *lines], routes
 
 
 def save_doors(rows: list[dict], routes: dict[str, str]) -> None:
@@ -822,6 +905,7 @@ def cmd_up(argv: list[str]) -> None:
     vendor = require_vendor()
     names, wanted = resolve_wanted(argv)
     rows = describe(names, wanted, binary, vendor, write=True, root=not argv)
+    keep_ports()
     pids = load_pids()
     started = 0
     for row in rows:
@@ -873,14 +957,14 @@ def cmd_up(argv: list[str]) -> None:
         save_pids(pids)
         started += 1
     if not argv:
-        if ensure_grid(with_door(names)):
+        if ensure_grid(names):
             started += 1
     if started == 0:
         fail("no door is listening")
     if not argv:
         # The doors are up; what the tunnel says about them never fails this command.
         try:
-            _code, lines, routes = check_tunnel(names)
+            lines, routes = mend_tunnel(names)
         except Exception as err:
             lines, routes = [f"tunnel check failed: {err}"], {}
         save_doors(rows, routes)

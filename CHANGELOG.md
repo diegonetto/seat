@@ -6,6 +6,11 @@ Notable changes to this crate. Versions follow semantic versioning.
 
 ### Changed
 
+- A seat's page in the browser makes itself and stays right. `pane-door up`
+  gives a new seat the next port and adds its route to the tmux tunnel, where
+  a token that may is at hand; every start of a seat reloads
+  `pane-door.service`, so the door follows it to the new pane. A seat that
+  was started again had a door onto a pane that was gone.
 - A seat's launch is made from the seat map at every start: harness,
   account, model and effort, in the words of `launches.json` beside the
   seats' runtime folders, which also holds what a harness starts with for

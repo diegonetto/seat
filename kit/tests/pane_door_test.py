@@ -1,5 +1,6 @@
 """pane-door argv, map refusal, Shift+Enter bytes, and the root grid. No live seat, no network."""
 
+import base64
 import importlib.machinery
 import importlib.util
 import contextlib
@@ -67,6 +68,10 @@ class PaneDoorTest(unittest.TestCase):
             "STUB_LOG": str(self.argv_log),
             # Nothing listens there, so a full up never reads this machine's tunnels.
             "PANE_DOOR_TUNNEL_CONFIGS": "http://127.0.0.1:1/config",
+            # And no token, so none changes one.
+            "PANE_DOOR_API_TOKEN": str(self.root / "api-token"),
+            "PANE_DOOR_TUNNEL_ENV": str(self.root / "tunnel.env"),
+            "PANE_DOOR_CLOUDFLARE": "http://127.0.0.1:1",
         })
         self.target("glm-main", "claude")
         self.target("grok-main", "grok")
@@ -366,8 +371,8 @@ class PaneDoorTest(unittest.TestCase):
         self.assertNotIn("pane.bll.dev", result.stdout)
         doc = yaml.safe_load(result.stdout)
         rules = doc["ingress"]
-        # Port order, not list order; a.b has no port in the map, so it gets no rule.
-        seats = {"glm-main": 7701, "grok-main": 7704}
+        # Port order, not list order; a.b is new, so it has the next number.
+        seats = {"glm-main": 7701, "grok-main": 7704, "a.b": max(DOOR.DOOR_PORTS.values()) + 1}
         seat_rules, tail, fallback = rules[:len(seats)], rules[len(seats):-1], rules[-1]
         self.assertEqual(len(seat_rules), len(seats))
         for rule, seat in zip(seat_rules, seats):
@@ -422,19 +427,89 @@ class PaneDoorTest(unittest.TestCase):
                     if key not in (gone, DOOR.ingress_path(gone))}
             self.assertEqual(ports(), want, gone)
 
-    def test_a_seat_with_no_port_is_skipped(self):
-        self.seats("glm-main", "new-seat", "grok-main")
-        self.target("new-seat", "claude")
-        self.target("grok-main", "grok", pane="%9")
+    def test_a_new_seat_gets_the_next_port_and_keeps_it(self):
+        first = max(DOOR.DOOR_PORTS.values()) + 1
+        for seat in ("one-new", "two-new"):
+            self.target(seat, "claude")
+        self.seats("glm-main", "one-new", "two-new")
         result = self.run_door("up")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("pane-door: new-seat skipped: no door port in the map", result.stderr)
-        recorded = [json.loads(line) for line in self.argv_log.read_text().splitlines()]
-        self.assertEqual([a[a.index("-b") + 1] for a in recorded], ["/glm-main"])
-        page = (self.state / "pages" / "root.html").read_text()
-        self.assertNotIn("new-seat", page)
-        # A mapped seat whose pane is missing right now keeps its frame.
-        self.assertIn('src="/grok-main/"', page)
+        for port, seat in enumerate(("one-new", "two-new"), first):
+            self.assertIn(f"http://127.0.0.1:{port}/{seat}/", result.stdout)
+            self.assertIn(f'src="/{seat}/"', (self.state / "pages" / "root.html").read_text())
+        # The first one leaves: nobody takes its number, and back again it has it.
+        self.seats("three-new", "two-new")
+        self.target("three-new", "claude")
+        self.assertIn(f":{first + 2}/three-new/", self.run_door("up").stdout)
+        self.seats("one-new", "two-new", "three-new")
+        plan = self.run_door("plan").stdout
+        for port, seat in enumerate(("one-new", "two-new", "three-new"), first):
+            self.assertIn(f":{port}/{seat}/", plan)
+        self.assertEqual(self.run_door("down").returncode, 0)
+
+    def test_a_broken_port_file_stops_before_a_number_is_given_twice(self):
+        for text in ("{", "[]", '{"glm-main": "7701"}'):
+            (self.state / "ports.json").write_text(text)
+            result = self.run_door("up")
+            self.assertEqual(result.returncode, 1, text)
+            self.assertIn("cannot read", result.stderr)
+            self.assertEqual((self.state / "ports.json").read_text(), text)
+
+    def cloud(self, rules):
+        """A Cloudflare and the cloudflared that follows it, over one list of rules; returns what was put."""
+        live, puts = {"config": {"ingress": rules, "warp-routing": {"enabled": False}}}, []
+
+        class Handler(BaseHTTPRequestHandler):
+            def answer(self, doc):
+                body = json.dumps(doc).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self.answer(live if self.path == "/config" else {"success": True, "result": live})
+
+            def do_PUT(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                puts.append((self.path, self.headers["Authorization"], body))
+                live["config"] = body["config"]
+                self.answer({"success": True, "result": live})
+
+            def log_message(self, fmt, *args):
+                return
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        self.env.update(PANE_DOOR_CLOUDFLARE=base, PANE_DOOR_TUNNEL_CONFIGS=base + "/config")
+        named = base64.b64encode(json.dumps({"a": "acc", "t": "tun", "s": "x"}).encode()).decode().rstrip("=")
+        (self.root / "tunnel.env").write_text(f"TUNNEL_TOKEN={named}\n")
+        return puts
+
+    def test_up_adds_the_route_a_seat_has_not(self):
+        rules = self.routes(glm_main=7701)["config"]["ingress"]
+        rules[1]["originRequest"] = {"access": {"required": True}}
+        puts = self.cloud(rules)
+        result = self.run_door("up")
+        self.assertIn("grok-main: /grok-main/ has no tunnel route", result.stderr)
+        self.assertEqual(puts, [], "no token, no change")
+        (self.root / "api-token").write_text("secret\n")
+        result = self.run_door("up")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("^/grok-main($|/) has a tunnel route now", result.stderr)
+        [(path, sent, body)] = puts
+        self.assertEqual((path, sent), ("/accounts/acc/cfd_tunnel/tun/configurations", "Bearer secret"))
+        self.assertEqual(body["config"]["ingress"], [rules[0], {
+            "hostname": "tmux.bll.dev", "path": "^/grok-main($|/)", "service": "http://127.0.0.1:7704",
+            "originRequest": {"access": {"required": True}}}, *rules[1:]])
+        self.assertEqual(body["config"]["warp-routing"], {"enabled": False})
+        doors = json.loads((self.state / "doors.json").read_text())["doors"]
+        self.assertEqual(doors["grok-main"]["route"], "ok")
+        self.run_door("up")
+        self.assertEqual(len(puts), 1, "nothing to add, nothing put")
         self.assertEqual(self.run_door("down").returncode, 0)
 
     def test_check_passes_when_the_routes_match(self):
@@ -487,9 +562,9 @@ class PaneDoorTest(unittest.TestCase):
         return doc["doors"]
 
     def test_up_and_check_record_the_served_doors(self):
-        # new-seat has no port, fable-main no wake-target, and gemini-main's pane is gone.
-        self.seats("opus-main", "codex-main", "grok-main", "new-seat", "fable-main", "gemini-main")
-        for seat in ("opus-main", "codex-main", "new-seat"):
+        # fable-main has no wake-target, and gemini-main's pane is gone.
+        self.seats("opus-main", "codex-main", "grok-main", "fable-main", "gemini-main")
+        for seat in ("opus-main", "codex-main"):
             self.target(seat, "claude")
         self.target("gemini-main", "agy", pane="%9")
         self.addCleanup(self.run_door, "down")
