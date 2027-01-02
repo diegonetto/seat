@@ -105,9 +105,11 @@ def undo(seat, why):
     except Exception as error:
         left.append(f"its row is still in the seat map ({error!r}): take it out")
     try:
-        MOVE.run("systemctl", "--user", "reload", "--no-block", "pane-door.service")
-    except Exception as error:
-        left.append(f"its page was not closed ({error!r}): `pane-door up`")
+        closed = MOVE.run("systemctl", "--user", "reload", "--no-block", "pane-door.service").returncode == 0
+    except Exception:
+        closed = False
+    if not closed:
+        left.append("its page may still be open, and show another seat: `pane-door up`")
     say(f"NOT MADE: {why}. " + ("LEFT OVER: " + "; ".join(left) if left else "Its row is out of the seat map again."))
     return 1
 

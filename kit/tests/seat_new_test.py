@@ -124,11 +124,13 @@ class SeatNewTest(unittest.TestCase):
         self.comes_up, real = lambda row: False, self.run_command
         def stuck(*argv, **kw):
             done = real(*argv, **kw)
-            if argv[:2] == ("seat", "down") and self.calls.count(argv) > 1:
+            if argv[0] == "systemctl" or argv[:2] == ("seat", "down") and self.calls.count(argv) > 1:
                 done.returncode = 1
             return done
         with patch.object(base.MOVE, "run", stuck):
-            self.assertIn("LEFT OVER: its pane may still run", self.new("--go", code=1))
+            said = self.new("--go", code=1)
+        self.assertIn("LEFT OVER: its pane may still run", said)
+        self.assertIn("its page may still be open", said)
         self.assertNotIn("new-main", self.rows())
 
 
